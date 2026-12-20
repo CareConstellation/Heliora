@@ -27,6 +27,7 @@ import { KpiSkeleton } from '@/components/ui/KpiSkeleton';
 import { DashboardSkeleton } from '@/components/ui/DashboardSkeleton';
 import { AppointmentSkeleton } from '@/components/ui/AppointmentSkeleton';
 import AvailabilityConfig from '@/components/doctor/AvailabilityConfig';
+import PatientLookup from '@/components/doctor/PatientLookup';
 import ScheduleTemplateBuilder from '@/components/doctor/ScheduleTemplateBuilder';
 import ResidentSupervision from '@/components/doctor/ResidentSupervision';
 
@@ -180,6 +181,10 @@ export default function DoctorDashboard() {
       {/* ── Resident supervision / delegated proxy mode (#118) ───── */}
       <div className="mb-6">
         <ResidentSupervision />
+      </div>
+
+      <div className="mb-6">
+        <PatientLookup />
       </div>
 
       {/* ── Urgent alert ─────────────────────────────────────────── */}
