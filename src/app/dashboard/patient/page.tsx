@@ -42,6 +42,7 @@ import { EmptyRecordState } from '@/components/records/EmptyRecordState';
 import RecoveryBackupWizard from '@/components/recovery/RecoveryBackupWizard';
 import ClinicalTrialEnrollment from '@/components/trials/ClinicalTrialEnrollment';
 import AccessAuditTimeline from '@/components/records/AccessAuditTimeline';
+import HealthGoalTracker from '@/components/patient/HealthGoalTracker';
 import MedicalTimeline, {
   inferTimelineCategory,
   type MedicalTimelineEvent,
@@ -331,6 +332,8 @@ export default function PatientDashboard() {
       </div>
 
       <InsuranceClaims />
+
+      <HealthGoalTracker />
 
       {/* ── KPI cards ────────────────────────────────────────────── */}
       {recordsLoading ? (
