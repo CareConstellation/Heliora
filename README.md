@@ -145,6 +145,13 @@ NEXT_PUBLIC_API_URL=https://api.heliora.io/v1
 - Review all smart contract interactions before deploying to mainnet.
 - Use a secrets manager (e.g., Vercel Environment Variables, AWS Secrets Manager) to inject production values — do not store them in any committed file.
 
+## Contributing & Stellar Drips
+
+Contributions are welcome! Before opening a pull request:
+
+- Read the **[Contributor Guide](./CONTRIBUTING.md)** for Node.js, Stellar Testnet, Freighter wallet setup, branching, conventional commits, CI checks, and link validation.
+- Contributing to a **`Stellar Wave`** issue? Follow the **[Stellar Drips Wave Onboarding Manual](./docs/stellar-drips.md)** to connect your GitHub account on [Drips Wave](https://www.drips.network/wave/stellar) and link your PR properly (`Closes #<issue-number>`).
+
 ## Maintainer & Contact
 
 - **Maintainer:** Aderonke Afolabi
@@ -156,4 +163,4 @@ NEXT_PUBLIC_API_URL=https://api.heliora.io/v1
 This project is licensed under the MIT License - see the [License](License) file for details.
 ## Security
 
-Review the [Security Policy](./SECURITY.md) and [Security Response and Threat Model](./docs/security-policy.md) before reporting vulnerabilities or conducting security research.
+Review the [Security Policy](./SECURITY.md) and [Cryptography & Threat Model](./docs/cryptography.md) before reporting vulnerabilities or conducting security research.
