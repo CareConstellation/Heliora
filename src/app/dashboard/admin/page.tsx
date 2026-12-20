@@ -31,6 +31,7 @@ import type { RoleVerificationApplication, RoleVerificationDecisionResult } from
 
 const ProtocolConsole = dynamic(() => import('@/components/admin/ProtocolConsole'), { ssr: false });
 const TelemetryPanel = dynamic(() => import('@/components/admin/TelemetryPanel'), { ssr: false });
+const SystemHealthMonitor = dynamic(() => import('@/components/admin/SystemHealthMonitor'), { ssr: false });
 
 /* ─── Types ─────────────────────────────────────────────────────── */
 type Role = 'PATIENT' | 'DOCTOR' | 'HOSPITAL' | 'ADMIN';
@@ -431,6 +432,7 @@ function AdminDashboardContent() {
         </div>
       )}
 
+      <SystemHealthMonitor />
       <TelemetryPanel />
 
       {/* ── Main grid ────────────────────────────────────────────── */}
