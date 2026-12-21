@@ -1,6 +1,8 @@
 import { QueryClient } from '@tanstack/react-query';
 import {
+  createAsyncStoragePersister,
   createEncryptedIDBPersister,
+  createIDBAsyncStorage,
   encryptData,
   decryptData,
   getOrCreateEphemeralSessionKey,
@@ -226,8 +228,15 @@ describe('persistentQueryCache service', () => {
       expect(getPersistedQueryClient()).toBe(client);
 
       const defaultOptions = client.getDefaultOptions();
-      expect(defaultOptions.queries?.staleTime).toBe(5 * 60 * 1000);
+      expect(typeof defaultOptions.queries?.staleTime).toBe('function');
+      const staleTimeFn = defaultOptions.queries?.staleTime as (q: {
+        meta?: Record<string, unknown>;
+      }) => number;
+      expect(staleTimeFn({})).toBe(5 * 60 * 1000);
+      expect(staleTimeFn({ meta: { category: 'staff' } })).toBe(30 * 60 * 1000);
+      expect(staleTimeFn({ meta: { category: 'appointments' } })).toBe(30 * 1000);
       expect(defaultOptions.queries?.gcTime).toBe(GARBAGE_COLLECTION_INTERVAL);
+      expect(defaultOptions.queries?.refetchOnReconnect).toBe(true);
     });
 
     it('cleans up resources cleanly', () => {
@@ -235,6 +244,74 @@ describe('persistentQueryCache service', () => {
       cleanupPersistedQueryCache();
 
       expect(getPersistedQueryClient()).toBeNull();
+    });
+  });
+
+  describe('createAsyncStoragePersister & serialization recovery (#341)', () => {
+    it('persists and restores encrypted payloads via idb-keyval async storage adapter', async () => {
+      const storage = createIDBAsyncStorage();
+      const persister = createAsyncStoragePersister({
+        storage,
+        key: 'heliora-custom-cache',
+        maxAge: GARBAGE_COLLECTION_INTERVAL,
+      });
+
+      const payload = {
+        timestamp: Date.now(),
+        buster: 'v1',
+        clientState: {
+          queries: [{ queryKey: ['records', 'GPATIENT'], state: { data: { id: 'r1' } } }],
+          mutations: [],
+        },
+      };
+
+      await persister.persistClient(payload as never);
+      const rawStored = await storage.getItem('heliora-custom-cache');
+      expect(typeof rawStored).toBe('string');
+      expect(rawStored).not.toContain('GPATIENT');
+
+      const restored = await persister.restoreClient();
+      expect(restored).toEqual(payload);
+    });
+
+    it('recovers cleanly from malformed JSON or non-envelope records', async () => {
+      const storage = createIDBAsyncStorage();
+      const persister = createAsyncStoragePersister({ storage, key: 'heliora-bad-cache' });
+
+      await storage.setItem('heliora-bad-cache', '{not-json');
+      await expect(persister.restoreClient()).resolves.toBeUndefined();
+      expect(idbKeyval.del).toHaveBeenCalledWith('heliora-bad-cache');
+
+      await storage.setItem('heliora-bad-cache', JSON.stringify({ data: 123, iv: null }));
+      await expect(persister.restoreClient()).resolves.toBeUndefined();
+    });
+
+    it('handles multi-chunk payloads exceeding the 8KB base64 chunk boundary', async () => {
+      const largePayload = { notes: 'x'.repeat(25_000) };
+      const encrypted = await encryptData(largePayload);
+      const decrypted = await decryptData(encrypted);
+      expect(decrypted).toEqual(largePayload);
+    });
+
+    it('isolates expiration timestamps per persister key', async () => {
+      const storage = createIDBAsyncStorage();
+      const persisterA = createAsyncStoragePersister({ storage, key: 'cache-a' });
+      const persisterB = createAsyncStoragePersister({ storage, key: 'cache-b' });
+
+      const fresh = {
+        timestamp: Date.now(),
+        buster: 'v1',
+        clientState: { queries: [], mutations: [] },
+      };
+
+      await persisterA.persistClient(fresh as never);
+      await persisterB.persistClient(fresh as never);
+
+      // Expire only cache-a's timestamp; cache-b must remain restorable.
+      await idbKeyval.set('cache-a:timestamp', Date.now() - GARBAGE_COLLECTION_INTERVAL - 1000);
+
+      await expect(persisterA.restoreClient()).resolves.toBeUndefined();
+      await expect(persisterB.restoreClient()).resolves.toEqual(fresh);
     });
   });
 });

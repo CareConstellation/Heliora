@@ -4,6 +4,37 @@
 const FONTS_CACHE = 'heliora-fonts-v1';
 const STATIC_CACHE = 'heliora-static-v1';
 const SHELL_CACHE = 'heliora-shell-v1';
+const API_CACHE = 'heliora-api-v1';
+const ACTIVE_CACHES = new Set([FONTS_CACHE, STATIC_CACHE, SHELL_CACHE, API_CACHE]);
+const MAX_API_CACHE_ENTRIES = 64;
+
+// Sensitive paths must never be cached in the Service Worker CacheStorage.
+const SENSITIVE_API_PATTERNS = [
+  /\/admin\/role-verifications\/[^/]+\/documents\//,
+  /\/auth(?:\/|$)/,
+  /\/sep10(?:\/|$)/,
+];
+
+function isCacheableApiGet(request, url) {
+  if (request.method !== 'GET') return false;
+  if (!url.pathname.startsWith('/api/')) return false;
+  return !SENSITIVE_API_PATTERNS.some((pattern) => pattern.test(url.pathname));
+}
+
+function isCacheableResponse(response) {
+  if (!response || !response.ok) return false;
+  const cacheControl = response.headers.get('Cache-Control') || '';
+  return !/\b(?:no-store|private)\b/i.test(cacheControl);
+}
+
+// Bounds API cache size (FIFO eviction) so storage stays O(MAX_API_CACHE_ENTRIES).
+async function trimCache(cache, maxEntries) {
+  const keys = await cache.keys();
+  const excess = keys.length - maxEntries;
+  for (let i = 0; i < excess; i++) {
+    await cache.delete(keys[i]);
+  }
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -18,9 +49,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
-        keys
-          .filter((k) => k !== FONTS_CACHE && k !== STATIC_CACHE && k !== SHELL_CACHE)
-          .map((k) => caches.delete(k)),
+        keys.filter((k) => !ACTIVE_CACHES.has(k)).map((k) => caches.delete(k)),
       );
     }),
   );
@@ -75,7 +104,31 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. App Shell / Navigation: Stale-While-Revalidate with offline fallback
+  // 3. Safe GET API reads: Stale-While-Revalidate (never caches auth or credential docs)
+  if (isCacheableApiGet(request, url)) {
+    event.respondWith(
+      caches.open(API_CACHE).then((cache) =>
+        cache.match(request).then((cached) => {
+          const networkPromise = fetch(request)
+            .then((res) => {
+              if (isCacheableResponse(res)) {
+                cache
+                  .put(request, res.clone())
+                  .then(() => trimCache(cache, MAX_API_CACHE_ENTRIES))
+                  .catch(() => {});
+              }
+              return res;
+            })
+            .catch(() => cached || Response.error());
+
+          return cached || networkPromise;
+        }),
+      ),
+    );
+    return;
+  }
+
+  // 4. App Shell / Navigation: Stale-While-Revalidate with offline fallback
   if (request.mode === 'navigate') {
     event.respondWith(
       caches.open(SHELL_CACHE).then((cache) =>

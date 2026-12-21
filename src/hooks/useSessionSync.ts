@@ -3,6 +3,8 @@ import { useRouter } from 'next/navigation';
 import { useWalletStore } from '@/store/useWalletStore';
 import { useAuthStore } from '@/store/authStore';
 import { sessionSync, type SessionEvent } from '@/lib/sessionSync';
+import { registerClinicalOutboxSync, replayClinicalOutbox } from '@/lib/clinicalOutbox';
+import { createRecord } from '@/services/api.service';
 
 import { generateSecureToken } from "../lib/crypto";
 
@@ -60,4 +62,36 @@ export function useSessionSync() {
       document.removeEventListener('click', resetTimer);
     };
   }, [publicKey, router, disconnect, clearAuth, lockSession, setLastActivityAt]);
+
+  // Background Sync registration + sequential offline outbox replay (#342)
+  useEffect(() => {
+    if (!publicKey || typeof window === 'undefined') return;
+
+    const triggerReplay = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      void replayClinicalOutbox(publicKey, createRecord).catch(() => {
+        // Pending items remain encrypted in IndexedDB for the next sync trigger.
+      });
+    };
+
+    const handleWorkerMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'heliora-sync-outbox') {
+        triggerReplay();
+      }
+    };
+
+    void registerClinicalOutboxSync();
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      triggerReplay();
+    }
+
+    window.addEventListener('online', triggerReplay);
+    const serviceWorker = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    serviceWorker?.addEventListener('message', handleWorkerMessage);
+
+    return () => {
+      window.removeEventListener('online', triggerReplay);
+      serviceWorker?.removeEventListener('message', handleWorkerMessage);
+    };
+  }, [publicKey]);
 }

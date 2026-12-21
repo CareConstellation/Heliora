@@ -3,6 +3,7 @@
 export const dynamic = 'force-dynamic';
 
 import { useState, useEffect, useCallback } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
 import {
   Users,
@@ -23,15 +24,18 @@ import {
   Eye,
   ArrowUpRight,
 } from 'lucide-react';
-import dynamic from 'next/dynamic';
+import nextDynamic from 'next/dynamic';
 import { KpiSkeleton } from '@/components/ui/KpiSkeleton';
 import { DashboardSkeleton } from '@/components/ui/DashboardSkeleton';
-import RoleVerificationQueue from '@/components/auth/RoleVerificationQueue';
+import RoleVerificationQueue, {
+  ROLE_VERIFICATION_QUEUE_KEY,
+} from '@/components/auth/RoleVerificationQueue';
+import { fetchRoleVerificationQueue } from '@/services/api.service';
 import type { RoleVerificationApplication, RoleVerificationDecisionResult } from '@/types';
 
-const ProtocolConsole = dynamic(() => import('@/components/admin/ProtocolConsole'), { ssr: false });
-const TelemetryPanel = dynamic(() => import('@/components/admin/TelemetryPanel'), { ssr: false });
-const SystemHealthMonitor = dynamic(() => import('@/components/admin/SystemHealthMonitor'), { ssr: false });
+const ProtocolConsole = nextDynamic(() => import('@/components/admin/ProtocolConsole'), { ssr: false });
+const TelemetryPanel = nextDynamic(() => import('@/components/admin/TelemetryPanel'), { ssr: false });
+const SystemHealthMonitor = nextDynamic(() => import('@/components/admin/SystemHealthMonitor'), { ssr: false });
 
 /* ─── Types ─────────────────────────────────────────────────────── */
 type Role = 'PATIENT' | 'DOCTOR' | 'HOSPITAL' | 'ADMIN';
@@ -261,6 +265,16 @@ function AdminDashboardContent() {
   const [roleFilter, setRoleFilter] = useState<Role | 'ALL'>('ALL');
   const [activeTab, setActiveTab] = useState<'users' | 'approvals' | 'audit'>('users');
 
+  // Preload pending count via the shared React Query key so badges stay accurate before opening the tab.
+  const { data: pendingQueue } = useQuery({
+    queryKey: ROLE_VERIFICATION_QUEUE_KEY,
+    queryFn: fetchRoleVerificationQueue,
+  });
+
+  useEffect(() => {
+    if (pendingQueue) setPendingCount(pendingQueue.length);
+  }, [pendingQueue]);
+
   const loadData = useCallback(() => {
     setLoading(true);
     setError(false);
@@ -452,9 +466,9 @@ function AdminDashboardContent() {
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 mb-5">
 
-        {/* Left: tabs + table */}
+        {/* Left: tabs + table (expands full width on Approvals for split-screen PDF review) */}
         <div
-          className="xl:col-span-2 rounded-[14px] overflow-hidden"
+          className={`${activeTab === 'approvals' ? 'xl:col-span-3' : 'xl:col-span-2'} rounded-[14px] overflow-hidden`}
           style={{ background: 'var(--bg-card)', border: '1px solid rgba(255,255,255,0.07)' }}
         >
           {/* Tab bar */}
@@ -666,7 +680,8 @@ function AdminDashboardContent() {
           )}
         </div>
 
-        {/* Right column */}
+        {/* Right column (hidden during full-width split-screen credential review) */}
+        {activeTab !== 'approvals' && (
         <div className="space-y-4">
           {/* System health */}
           <div
@@ -776,6 +791,7 @@ function AdminDashboardContent() {
             </div>
           </div>
         </div>
+        )}
       </div>
       )}
     </div>

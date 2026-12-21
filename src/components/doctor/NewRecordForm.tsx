@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createRecord, fetchRecords } from '@/services/api.service';
 import DiagnosisCodeInput from './DiagnosisCodeInput';
@@ -40,7 +40,7 @@ import {
   enqueueClinicalRecord,
   listClinicalOutbox,
   removeClinicalOutboxItem,
-  setClinicalOutboxStatus,
+  replayClinicalOutbox,
   type ClinicalOutboxItem,
 } from '@/lib/clinicalOutbox';
 import SyncSettingsModal from '@/components/doctor/SyncSettingsModal';
@@ -88,7 +88,6 @@ export default function NewRecordForm({
   const [outboxOpen, setOutboxOpen] = useState(false);
   const [syncSettingsOpen, setSyncSettingsOpen] = useState(false);
   const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
-  const syncingOutboxRef = useRef(false);
 
   const refreshOutbox = useCallback(async () => {
     if (!publicKey) return;
@@ -100,31 +99,19 @@ export default function NewRecordForm({
   }, [publicKey]);
 
   const syncOutbox = useCallback(async () => {
-    if (!publicKey || !navigator.onLine || syncingOutboxRef.current) return;
-    syncingOutboxRef.current = true;
+    if (!publicKey || !navigator.onLine) return;
     setIsSyncingOutbox(true);
     try {
-      const pending = (await listClinicalOutbox(publicKey)).filter(
-        (item) => item.status !== 'synced',
-      );
-      for (const item of pending) {
-        await setClinicalOutboxStatus(item.id, 'syncing');
-        await refreshOutbox();
-        try {
-          await createRecord(item.payload);
-          await setClinicalOutboxStatus(item.id, 'synced');
+      await replayClinicalOutbox(publicKey, createRecord, {
+        onItemSynced: (item) => {
           void queryClient.invalidateQueries({ queryKey: ['doctor-appointments'] });
           void queryClient.invalidateQueries({
             queryKey: ['patient-records', item.payload.patientAddress],
           });
-        } catch {
-          await setClinicalOutboxStatus(item.id, 'pending');
-          break;
-        }
-      }
+        },
+      });
       await refreshOutbox();
     } finally {
-      syncingOutboxRef.current = false;
       setIsSyncingOutbox(false);
     }
   }, [publicKey, queryClient, refreshOutbox]);
