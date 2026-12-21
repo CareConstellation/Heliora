@@ -33,6 +33,7 @@ import DisputeResolutionPanel from '@/components/disputes/DisputeResolutionPanel
 import AuditTrailVerifier from '@/components/audit/AuditTrailVerifier';
 import MultisigStaging from '@/components/wallet/MultisigStaging';
 import BedOccupancyTracker from '@/components/hospital/BedOccupancyTracker';
+import AmbulanceCoordinator from '@/components/hospital/AmbulanceCoordinator';
 import {
   fetchHospitalMetrics,
   fetchStaff,
@@ -397,6 +398,9 @@ function HospitalDashboardContent() {
 
       {/* ── Bed occupancy & ER capacity tracker (#324) ───────── */}
       <BedOccupancyTracker />
+
+      {/* ── Ambulance dispatch & emergency admission ───────── */}
+      <AmbulanceCoordinator />
 
       {/* ── Tab navigation ───────────────────────────────────── */}
       <div
