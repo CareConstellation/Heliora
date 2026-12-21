@@ -20,12 +20,27 @@
 
   --text-1: #f0f5f3;
   --text-2: #8e9e99;
-  --text-3: #4e5e5a;
+  --text-3: #a5b5b0;
 
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-xl: 18px;
+}
+
+/* Explicit light theme tokens retain WCAG AA contrast instead of relying on
+   browser color inversion. Components can opt in with data-theme="light". */
+[data-theme='light'] {
+  --bg-base: #ffffff;
+  --bg-raised: #f5f8f7;
+  --bg-card: #ffffff;
+  --bg-inset: #eef3f1;
+  --bg-hover: #e4ece9;
+  --border: rgba(8, 27, 22, 0.18);
+  --border-focus: #007858;
+  --text-1: #10201b;
+  --text-2: #30443d;
+  --text-3: #405850;
 }
 
 /* ─── Reset & base ──────────────────────────────────────────────── */
@@ -84,9 +99,8 @@ body {
     transform: scale(0.97);
   }
   .btn:focus-visible {
-    ring: 2px solid var(--green);
-    ring-offset: 2px;
-    ring-offset-color: var(--bg-base);
+    outline: 3px solid var(--green);
+    outline-offset: 3px;
   }
 
   .btn-primary {

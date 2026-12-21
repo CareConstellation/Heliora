@@ -78,6 +78,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           return (
             <div
               key={t.id}
+              role="status"
+              aria-live={t.type === 'error' || t.type === 'warning' ? 'assertive' : 'polite'}
+              aria-atomic="true"
               className={`flex items-center gap-2 rounded-lg px-4 py-3 text-sm text-white shadow-lg pointer-events-auto ${STYLES[t.type]}`}
             >
               <span className="font-bold">{ICONS[t.type]}</span>

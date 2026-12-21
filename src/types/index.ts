@@ -56,6 +56,8 @@ export interface Doctor {
   timezone?: string;
   /** P-256 public key used to encrypt referral bundles for this specialist. */
   referralPublicKey?: JsonWebKey;
+  /** Approved remote avatar URL, rendered through next/image. */
+  avatarUrl?: string;
 }
 
 export interface TimeSlot {

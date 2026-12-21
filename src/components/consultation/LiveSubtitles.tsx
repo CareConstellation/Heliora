@@ -32,6 +32,8 @@ interface Props {
   translationProvider?: SubtitleTranslationProvider;
   /** Called when the user switches subtitle language directly from the call overlay. */
   onLanguageChange?: (language: SubtitleLanguage) => void;
+  /** Emergency text is announced immediately for screen-reader users. */
+  emergencyWarning?: string;
 }
 
 /**
@@ -52,6 +54,7 @@ export default function LiveSubtitles({
   showDualSubtitles: controlledDualDisplay,
   translationProvider,
   onLanguageChange,
+  emergencyWarning,
 }: Props) {
   const walletPublicKey = useWalletStore((state) => state.publicKey);
   const preferenceScope = patientAddress ?? walletPublicKey;
@@ -152,9 +155,15 @@ export default function LiveSubtitles({
 
   return (
     <div
-      aria-live="polite"
+      role="region"
+      aria-label="Live subtitles"
       className="absolute bottom-6 inset-x-4 sm:inset-x-8 z-30 flex flex-col items-center justify-end pointer-events-none"
     >
+      {emergencyWarning && (
+        <p className="sr-only" role="alert" aria-live="assertive" aria-atomic="true">
+          {emergencyWarning}
+        </p>
+      )}
       <div className="w-full max-w-2xl px-4 py-3 rounded-xl bg-black/75 backdrop-blur-md border border-white/10 shadow-2xl space-y-1.5 transition-all">
         {/* Header Indicator & Live Language Selector */}
         <div className="flex items-center justify-between gap-2 text-3xs font-mono uppercase tracking-wider text-slate-300">
@@ -201,7 +210,7 @@ export default function LiveSubtitles({
 
         {/* Subtitle Content */}
         {!current ? (
-          <p className="text-sm sm:text-base font-medium text-white leading-relaxed tracking-wide drop-shadow-md min-h-[1.5rem]">
+            <p role="status" aria-live="polite" aria-atomic="true" className="text-sm sm:text-base font-medium text-white leading-relaxed tracking-wide drop-shadow-md min-h-[1.5rem]">
             <span className="text-xs text-slate-400 italic flex items-center gap-1">
               <Mic className="w-3.5 h-3.5 text-slate-400 animate-pulse" /> Listening for speech…
             </span>
@@ -213,7 +222,7 @@ export default function LiveSubtitles({
                 <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-3xs font-mono uppercase text-slate-300">
                   Original
                 </span>
-                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                <p role="status" aria-live="polite" aria-atomic="true" aria-label={`${isDoctor ? 'Doctor' : 'Patient'}: ${current.text}`} className="text-xs sm:text-sm text-slate-200 leading-relaxed">
                   {current.text}
                   {!current.isFinal && (
                     <span className="inline-block w-1.5 h-3.5 ml-1 bg-green/80 animate-pulse align-middle" />
@@ -241,6 +250,10 @@ export default function LiveSubtitles({
         ) : (
           <p
             data-testid="subtitle-original"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            aria-label={`${isDoctor ? 'Doctor' : 'Patient'}: ${current.text}`}
             className="text-sm sm:text-base font-medium text-white leading-relaxed tracking-wide drop-shadow-md min-h-[1.5rem]"
           >
             <span>
