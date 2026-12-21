@@ -1,10 +1,12 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { fetchAppointments } from '@/services/api.service';
-import { useCancelAppointmentMutation } from '@/services/appointmentMutations';
-import RescheduleModal from '@/components/appointments/RescheduleModal';
+import { memo, useCallback, useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  fetchAppointments,
+  cancelAppointmentWithPenalty,
+  type ApiError,
+} from '@/services/api.service';
 import { useWalletStore } from '@/store/useWalletStore';
 import { isVideoLinkActive } from '@/lib/video';
 import { useToast } from '@/hooks/useToast';
@@ -12,22 +14,24 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import PreCallDiagnostic from '@/components/ui/PreCallDiagnostic';
 import WaitingRoom from '@/components/appointments/WaitingRoom';
 import DoctorAppointmentDrawer from '@/components/appointments/DoctorAppointmentDrawer';
-import PostVisitSurvey from '@/components/appointments/PostVisitSurvey';
 import { CancellationEstimateDisplay, calculateCancellationAmounts } from './CancellationPolicy';
 import type { Appointment } from '@/types';
 
-type AppointmentTab = 'upcoming' | 'canceled' | 'completed';
+type AppointmentTab = 'upcoming' | 'canceled';
 
-export default function UpcomingAppointments() {
+interface CancelMutationContext {
+  previousAppointments: Appointment[] | undefined;
+}
+
+export function UpcomingAppointments() {
   const { publicKey } = useWalletStore();
+  const queryClient = useQueryClient();
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<AppointmentTab>('upcoming');
   const [appointmentToCancel, setAppointmentToCancel] = useState<Appointment | null>(null);
   const [diagnosticAppt, setDiagnosticAppt] = useState<Appointment | null>(null);
   const [waitingRoomAppt, setWaitingRoomAppt] = useState<Appointment | null>(null);
   const [drawerAppt, setDrawerAppt] = useState<Appointment | null>(null);
-  const [surveyAppt, setSurveyAppt] = useState<Appointment | null>(null);
-  const [rescheduleAppt, setRescheduleAppt] = useState<Appointment | null>(null);
 
   const appointmentsQueryKey = ['patient-appointments', publicKey] as const;
 
@@ -37,46 +41,61 @@ export default function UpcomingAppointments() {
     enabled: !!publicKey,
   });
 
-  const cancelMutation = useCancelAppointmentMutation({
-    queryKey: appointmentsQueryKey,
-    onOptimisticCancel: () => {
+  const cancelMutation = useMutation<Appointment, ApiError, Appointment, CancelMutationContext>({
+    mutationFn: (appointment) => cancelAppointmentWithPenalty(appointment.id, true),
+    onMutate: async (appointment) => {
+      // Stop in-flight refetches so they cannot overwrite the optimistic update.
+      await queryClient.cancelQueries({ queryKey: appointmentsQueryKey });
+
+      // Snapshot the previous list so onError can restore it exactly.
+      const previousAppointments = queryClient.getQueryData<Appointment[]>(appointmentsQueryKey);
+
+      queryClient.setQueryData<Appointment[]>(appointmentsQueryKey, (current) =>
+        current?.map((item) =>
+          item.id === appointment.id ? { ...item, status: 'cancelled' as const } : item,
+        ),
+      );
+
       // Move the appointment to the Canceled tab immediately, before the request resolves.
       setAppointmentToCancel(null);
       setActiveTab('canceled');
+
+      return { previousAppointments };
     },
-    onRollback: (appointment, explanation, retry) => {
+    onError: (error, appointment, context) => {
+      // Roll the cache back to the pre-mutation snapshot.
+      if (context?.previousAppointments) {
+        queryClient.setQueryData(appointmentsQueryKey, context.previousAppointments);
+      } else {
+        void queryClient.invalidateQueries({ queryKey: appointmentsQueryKey });
+      }
+
       setActiveTab('upcoming');
       toast(
-        `Could not cancel your appointment with Dr. ${appointment.doctorName}. ${explanation} Your appointment was restored.`,
+        `Could not cancel your appointment with Dr. ${appointment.doctorName}. Your appointment was restored. ${
+          error.message || 'Please try again.'
+        }`,
         'error',
-        { label: 'Retry', onClick: retry },
+        { label: 'Retry', onClick: () => cancelMutation.mutate(appointment) },
       );
     },
-    onCancelled: () => {
+    onSuccess: () => {
       toast('Appointment cancelled', 'success');
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: appointmentsQueryKey });
     },
   });
 
-  // Single-pass O(N) partition of appointments by tab status.
-  const { upcoming, canceled, completed } = useMemo(() => {
-    const nextUpcoming: Appointment[] = [];
-    const nextCanceled: Appointment[] = [];
-    const nextCompleted: Appointment[] = [];
-    if (appointments) {
-      for (const appt of appointments) {
-        if (appt.status === 'cancelled') {
-          nextCanceled.push(appt);
-        } else if (appt.status === 'completed') {
-          nextCompleted.push(appt);
-        } else {
-          nextUpcoming.push(appt);
-        }
-      }
-    }
-    return { upcoming: nextUpcoming, canceled: nextCanceled, completed: nextCompleted };
-  }, [appointments]);
+  const upcoming =
+    appointments?.filter((a) => a.status !== 'cancelled' && a.status !== 'completed') ?? [];
 
-  const visibleAppointments = activeTab === 'upcoming' ? upcoming : activeTab === 'canceled' ? canceled : completed;
+  const canceled = appointments?.filter((a) => a.status === 'cancelled') ?? [];
+
+  const visibleAppointments = activeTab === 'upcoming' ? upcoming : canceled;
+  const requestCancel = useCallback((appointment: Appointment) => {
+    setAppointmentToCancel(appointment);
+  }, []);
 
   if (isLoading) return <div className="animate-pulse h-24 rounded-xl bg-surface-card" />;
 
@@ -132,42 +151,19 @@ export default function UpcomingAppointments() {
         >
           Canceled ({canceled.length})
         </button>
-        <button
-          type="button"
-          role="tab"
-          id="appointments-tab-completed"
-          aria-selected={activeTab === 'completed'}
-          aria-controls="appointments-tabpanel"
-          onClick={() => setActiveTab('completed')}
-          className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-            activeTab === 'completed'
-              ? 'bg-surface-hover text-text-1'
-              : 'text-text-2 hover:text-text-1'
-          }`}
-        >
-          Completed ({completed.length})
-        </button>
       </div>
 
       <div
         role="tabpanel"
         id="appointments-tabpanel"
         aria-labelledby={
-          activeTab === 'upcoming'
-            ? 'appointments-tab-upcoming'
-            : activeTab === 'canceled'
-              ? 'appointments-tab-canceled'
-              : 'appointments-tab-completed'
+          activeTab === 'upcoming' ? 'appointments-tab-upcoming' : 'appointments-tab-canceled'
         }
         className="space-y-3"
       >
         {visibleAppointments.length === 0 ? (
           <p className="text-sm text-text-3 text-center py-4">
-            {activeTab === 'upcoming'
-              ? 'No upcoming appointments.'
-              : activeTab === 'canceled'
-                ? 'No canceled appointments.'
-                : 'No completed appointments.'}
+            {activeTab === 'upcoming' ? 'No upcoming appointments.' : 'No canceled appointments.'}
           </p>
         ) : (
           visibleAppointments.map((appt) => (
@@ -213,26 +209,14 @@ export default function UpcomingAppointments() {
                       Join Video Call
                     </button>
                   )}
-                {activeTab !== 'upcoming' && appt.status === 'completed' && (
-                  <button
-                    type="button"
-                    onClick={() => setSurveyAppt(appt)}
-                    className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-text-2 hover:bg-surface-hover hover:text-text-1 transition-colors"
-                  >
-                    Post-Visit Survey
-                  </button>
-                )}
                 {activeTab === 'upcoming' && (
-                  <>
-                  <button type="button" onClick={() => setRescheduleAppt(appt)} className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-text-2 hover:bg-surface-hover">Reschedule</button>
                   <button
-                    onClick={() => setAppointmentToCancel(appt)}
+                    onClick={() => requestCancel(appt)}
                     disabled={cancelMutation.isPending}
                     className="text-xs text-red-500 hover:text-red-700 disabled:opacity-50"
                   >
                     Cancel
                   </button>
-                  </>
                 )}
               </div>
             </div>
@@ -294,10 +278,8 @@ export default function UpcomingAppointments() {
       {drawerAppt && (
         <DoctorAppointmentDrawer appointment={drawerAppt} onClose={() => setDrawerAppt(null)} />
       )}
-      {surveyAppt && (
-        <PostVisitSurvey appointment={surveyAppt} onClose={() => setSurveyAppt(null)} />
-      )}
-      {rescheduleAppt && <RescheduleModal appointment={rescheduleAppt} onClose={() => setRescheduleAppt(null)} />}
     </div>
   );
 }
+
+export default memo(UpcomingAppointments);
