@@ -85,7 +85,7 @@ export function parseRetryAfterHeader(value: string | number | undefined | null)
 
 // Normalize error responses into a consistent shape.
 // SEP-38/SEP-10 anchors report errors as `{ error }` rather than `{ message }`.
-const normalizeError = (error: AxiosError<{ message?: string; error?: string }>) => {
+export const normalizeError = (error: AxiosError<{ message?: string; error?: string }>) => {
   const retryAfterMs = parseRetryAfterHeader(error.response?.headers?.['retry-after'] as string | undefined);
   const normalizedError: ApiError = {
     message:

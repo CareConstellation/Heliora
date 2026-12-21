@@ -19,6 +19,7 @@ import api, {
   bulkImportRecords,
   verifyNullifier,
   registerNullifier,
+  normalizeError,
 } from '@/services/api.service';
 import { globalNullifierTracker } from '@/lib/zkEligibility';
 
@@ -61,6 +62,16 @@ jest.mock('axios-retry', () => {
 describe('api.service unit tests', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it.each([400, 401, 403, 404, 500])('normalizes HTTP %s errors consistently', async (status) => {
+    await expect(
+      normalizeError({
+        message: 'request failed',
+        code: 'ERR_BAD_REQUEST',
+        response: { status, data: { message: `error-${status}` }, headers: {} },
+      } as any),
+    ).rejects.toMatchObject({ status, message: `error-${status}`, code: 'ERR_BAD_REQUEST' });
   });
 
   describe('Medical Records API', () => {
