@@ -81,7 +81,10 @@ export default function RoleVerificationQueue({
     onCountChange?.(queue.length);
   }, [queue.length, onCountChange]);
 
-  const selected = queue.find((a) => a.id === selectedId) ?? queue[0] ?? null;
+  const selected = useMemo(
+    () => (selectedId ? queue.find((a) => a.id === selectedId) : undefined) ?? queue[0] ?? null,
+    [queue, selectedId],
+  );
 
   function handleDecided(
     application: RoleVerificationApplication,
@@ -529,6 +532,11 @@ function DecisionControls({
         </form>
       )}
 
+      {!adminAddress && (
+        <p className="text-2xs text-text-3" role="note">
+          Connect an admin wallet to sign the on-chain role grant.
+        </p>
+      )}
       <p className="text-2xs text-text-3 flex items-center gap-1">
         <Mail className="w-3 h-3" /> The applicant is emailed automatically when you decide.
       </p>

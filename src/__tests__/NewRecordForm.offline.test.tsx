@@ -15,6 +15,11 @@ jest.mock('@/lib/clinicalOutbox', () => ({
   listClinicalOutbox: jest.fn(),
   removeClinicalOutboxItem: jest.fn(),
   setClinicalOutboxStatus: jest.fn(),
+  replayClinicalOutbox: jest.fn().mockResolvedValue({
+    syncedCount: 0,
+    failedCount: 0,
+    remainingCount: 0,
+  }),
 }));
 
 const mockCreateRecord = createRecord as jest.MockedFunction<typeof createRecord>;

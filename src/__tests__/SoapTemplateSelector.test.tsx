@@ -22,6 +22,11 @@ jest.mock('@/lib/clinicalOutbox', () => ({
   listClinicalOutbox: jest.fn().mockResolvedValue([]),
   removeClinicalOutboxItem: jest.fn(),
   setClinicalOutboxStatus: jest.fn(),
+  replayClinicalOutbox: jest.fn().mockResolvedValue({
+    syncedCount: 0,
+    failedCount: 0,
+    remainingCount: 0,
+  }),
 }));
 
 function createInMemoryStorage(): Storage {

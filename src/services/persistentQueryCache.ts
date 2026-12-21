@@ -7,11 +7,56 @@ export const STORAGE_KEY = 'heliora-query-cache';
 export const ENCRYPTION_KEY_STORAGE_KEY = 'heliora-encryption-key';
 export const CACHE_TIMESTAMP_KEY = 'heliora-cache-timestamp';
 export const GARBAGE_COLLECTION_INTERVAL = 24 * 60 * 60 * 1000;
+const BASE64_CHUNK_SIZE = 8192;
+
+export interface AsyncStorageAdapter {
+  getItem: (key: string) => Promise<string | null>;
+  setItem: (key: string, value: string) => Promise<void>;
+  removeItem: (key: string) => Promise<void>;
+}
+
+export interface CreateAsyncStoragePersisterOptions {
+  storage: AsyncStorageAdapter;
+  key?: string;
+  maxAge?: number;
+  serialize?: (client: PersistedClient) => Promise<string> | string;
+  deserialize?: (cachedString: string) => Promise<PersistedClient> | PersistedClient;
+}
 
 export interface EncryptedCacheData {
   data: string;
   iv: string;
   timestamp: number;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    const chunk = bytes.subarray(i, i + BASE64_CHUNK_SIZE);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(encoded);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function isEncryptedCacheData(value: unknown): value is EncryptedCacheData {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<EncryptedCacheData>;
+  return (
+    typeof candidate.data === 'string' &&
+    typeof candidate.iv === 'string' &&
+    typeof candidate.timestamp === 'number' &&
+    Number.isFinite(candidate.timestamp)
+  );
 }
 
 let encryptionKey: CryptoKey | null = null;
@@ -81,30 +126,20 @@ export async function encryptData(data: unknown): Promise<EncryptedCacheData> {
     encodedData
   );
 
-  const ivString = Array.from(iv).map((b) => String.fromCharCode(b)).join('');
-  const dataString = Array.from(new Uint8Array(encrypted)).map((b) => String.fromCharCode(b)).join('');
-
   return {
-    data: btoa(dataString),
-    iv: btoa(ivString),
+    data: bytesToBase64(new Uint8Array(encrypted)),
+    iv: bytesToBase64(iv),
     timestamp: Date.now(),
   };
 }
 
 export async function decryptData(encryptedData: EncryptedCacheData): Promise<unknown> {
+  if (!isEncryptedCacheData(encryptedData)) {
+    throw new Error('Encrypted cache envelope is malformed.');
+  }
   const key = await getOrCreateEphemeralSessionKey();
-  const ivString = atob(encryptedData.iv);
-  const dataString = atob(encryptedData.data);
-
-  const iv = new Uint8Array(ivString.length);
-  for (let i = 0; i < ivString.length; i++) {
-    iv[i] = ivString.charCodeAt(i);
-  }
-
-  const data = new Uint8Array(dataString.length);
-  for (let i = 0; i < dataString.length; i++) {
-    data[i] = dataString.charCodeAt(i);
-  }
+  const iv = base64ToBytes(encryptedData.iv);
+  const data = base64ToBytes(encryptedData.data);
 
   const decrypted = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv },
@@ -115,17 +150,56 @@ export async function decryptData(encryptedData: EncryptedCacheData): Promise<un
   return JSON.parse(new TextDecoder().decode(decrypted));
 }
 
-export function createEncryptedIDBPersister(
-  storageKey = STORAGE_KEY,
-  maxAge = GARBAGE_COLLECTION_INTERVAL
-): Persister {
+/**
+ * `idb-keyval`-backed {@link AsyncStorageAdapter} for TanStack Query persistence.
+ * Stores serialized string envelopes in IndexedDB without localStorage's 5 MB cap.
+ */
+export function createIDBAsyncStorage(): AsyncStorageAdapter {
+  return {
+    getItem: async (key: string) => {
+      const value = await get<unknown>(key);
+      if (value === undefined || value === null) return null;
+      return typeof value === 'string' ? value : JSON.stringify(value);
+    },
+    setItem: async (key: string, value: string) => {
+      await set(key, value);
+    },
+    removeItem: async (key: string) => {
+      await del(key);
+    },
+  };
+}
+
+/**
+ * Creates a TanStack Query `Persister` backed by an async storage adapter (e.g.
+ * {@link createIDBAsyncStorage}). Uses AES-256-GCM encryption by default and
+ * enforces a 24-hour max cache age with fail-closed corruption recovery.
+ */
+export function createAsyncStoragePersister({
+  storage,
+  key = STORAGE_KEY,
+  maxAge = GARBAGE_COLLECTION_INTERVAL,
+  serialize = async (client) => JSON.stringify(await encryptData(client)),
+  deserialize = async (cached) => {
+    const parsed: unknown = JSON.parse(cached);
+    if (!isEncryptedCacheData(parsed)) {
+      throw new Error('Persisted query cache entry is not a valid encrypted envelope.');
+    }
+    if (Date.now() - parsed.timestamp > maxAge) {
+      throw new Error('Persisted query cache entry has expired.');
+    }
+    return (await decryptData(parsed)) as PersistedClient;
+  },
+}: CreateAsyncStoragePersisterOptions): Persister {
+  const timestampKey = key === STORAGE_KEY ? CACHE_TIMESTAMP_KEY : `${key}:timestamp`;
+
   return {
     persistClient: async (persistedClient: PersistedClient) => {
       try {
         if (typeof window === 'undefined') return;
-        const encrypted = await encryptData(persistedClient);
-        await set(storageKey, encrypted);
-        await set(CACHE_TIMESTAMP_KEY, Date.now());
+        const payload = await serialize(persistedClient);
+        await storage.setItem(key, payload);
+        await set(timestampKey, Date.now());
       } catch (error) {
         console.error('Failed to persist query cache to IndexedDB:', error);
       }
@@ -134,41 +208,45 @@ export function createEncryptedIDBPersister(
       try {
         if (typeof window === 'undefined') return undefined;
 
-        const timestamp = await get<number>(CACHE_TIMESTAMP_KEY);
+        const timestamp = await get<number>(timestampKey);
         if (timestamp && Date.now() - timestamp > maxAge) {
-          await del(storageKey);
-          await del(CACHE_TIMESTAMP_KEY);
+          await storage.removeItem(key);
+          await del(timestampKey);
           return undefined;
         }
 
-        const encrypted = await get<EncryptedCacheData>(storageKey);
-        if (!encrypted) return undefined;
+        const raw = await storage.getItem(key);
+        if (!raw) return undefined;
 
-        if (encrypted.timestamp && Date.now() - encrypted.timestamp > maxAge) {
-          await del(storageKey);
-          await del(CACHE_TIMESTAMP_KEY);
-          return undefined;
-        }
-
-        const clientData = (await decryptData(encrypted)) as PersistedClient;
-        return clientData;
+        return await deserialize(raw);
       } catch (error) {
         console.error('Failed to restore query cache from IndexedDB:', error);
-        await del(storageKey);
-        await del(CACHE_TIMESTAMP_KEY);
+        await storage.removeItem(key);
+        await del(timestampKey);
         return undefined;
       }
     },
     removeClient: async () => {
       try {
         if (typeof window === 'undefined') return;
-        await del(storageKey);
-        await del(CACHE_TIMESTAMP_KEY);
+        await storage.removeItem(key);
+        await del(timestampKey);
       } catch (error) {
         console.error('Failed to remove query cache from IndexedDB:', error);
       }
     },
   };
+}
+
+export function createEncryptedIDBPersister(
+  storageKey = STORAGE_KEY,
+  maxAge = GARBAGE_COLLECTION_INTERVAL
+): Persister {
+  return createAsyncStoragePersister({
+    storage: createIDBAsyncStorage(),
+    key: storageKey,
+    maxAge,
+  });
 }
 
 export async function clearCache(): Promise<void> {
@@ -282,6 +360,8 @@ export function createPersistedQueryClient(): QueryClient {
         // time-sensitive queries (e.g. appointments) opt back in via
         // refetchOnWindowFocus: true in their useQuery call.
         refetchOnWindowFocus: false,
+        // Issue #341: optimistically revalidate cached offline data in the background on reconnect.
+        refetchOnReconnect: true,
       },
     },
   });
