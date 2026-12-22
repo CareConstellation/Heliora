@@ -41,6 +41,15 @@ jobs:
         run: npm test -- --ci --forceExit
 
       # ── Build ───────────────────────────────────────────────────────────────
+      # Cache Next.js's own build cache (separate from npm's, already handled by
+      # setup-node's cache: npm above) keyed on the lockfile hash (#416).
+      - name: Cache Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: .next/cache
+          key: nextjs-${{ hashFiles('package-lock.json') }}
+          restore-keys: nextjs-
+
       # NEXT_PUBLIC_API_URL must be present at build time (Next.js inlines it).
       # A placeholder is fine for CI; it is not used at runtime here.
       # SENTRY_AUTH_TOKEN is optional: if the secret is not set, Sentry source-map
