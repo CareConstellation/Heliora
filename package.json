@@ -13,7 +13,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "husky || true",
-    "mediapipe:assets": "node scripts/fetch-mediapipe-assets.mjs"
+    "mediapipe:assets": "node scripts/fetch-mediapipe-assets.mjs",
+    "loadtest:booking": "tsx scripts/loadTestBooking.ts"
   },
   "dependencies": {
     "@ledgerhq/hw-app-str": "^4.0.0",
