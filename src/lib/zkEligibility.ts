@@ -86,6 +86,8 @@ export const DEDUCTIBLE_CIRCUIT = 'insurance_deductible';
 /** Circuit basename for geographic residency verification (`circuits/geo_residency.circom`, #220). */
 export const GEO_RESIDENCY_CIRCUIT = 'geo_residency';
 export const GEO_RESIDENCY_TREE_DEPTH = 10;
+/** Depth of the vaccine issuer Merkle tree (must match `VaccineVerification(4)` in circuits/vaccine_verification.circom). */
+export const VACCINE_ISSUER_TREE_DEPTH = 4;
 
 /** Supported zero-knowledge proving systems (#219). */
 export type ProvingSystem = 'groth16' | 'plonk';
@@ -246,6 +248,13 @@ export interface InsuranceCredential {
   commitment: string;
 }
 
+/** Serialized membership proof of the issuing clinic in the public issuer Merkle tree. */
+export interface VaccineIssuerMerkleProofSerialized {
+  root: string;
+  siblings: string[];
+  pathIndices: number[];
+}
+
 /** Clinic-issued vaccination credential attested with an EdDSA signature. */
 export interface VaccinationCredential {
   type: 'vaccination';
@@ -257,6 +266,8 @@ export interface VaccinationCredential {
     R8: [string, string]; // Point R8 on BabyJubjub
     S: string; // Scalar S
   };
+  /** Membership of `clinicPublicKey` under the public issuer Merkle root (#457). */
+  issuerMerkleProof?: VaccineIssuerMerkleProofSerialized;
   commitment?: string;
   nullifier?: string;
 }
@@ -321,6 +332,101 @@ export function parseDate(value: string): number {
 export const utcDateInt = (now: Date) =>
   now.getUTCFullYear() * 10_000 + (now.getUTCMonth() + 1) * 100 + now.getUTCDate();
 
+/**
+ * Expiration timestamp (unix seconds) for a vaccination credential's `validUntil`
+ * YYYY-MM-DD date: the first instant after that UTC date. The circuit enforces the strict
+ * `current_timestamp < expiration_timestamp`, so this preserves the previous
+ * inclusive-date validity (`validUntil >= currentDate`) at day granularity.
+ */
+export function vaccinationExpirationTimestamp(validUntil: string): bigint {
+  parseDate(validUntil); // validates YYYY-MM-DD format
+  const [y, m, d] = validUntil.split('-').map(Number);
+  const ms = Date.UTC(y!, m! - 1, d!);
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Invalid date "${validUntil}"; expected YYYY-MM-DD.`);
+  }
+  const timestamp = BigInt(Math.floor(ms / 1000) + 86_400);
+  if (timestamp >= 2n ** 32n) {
+    throw new Error(`Vaccination expiration "${validUntil}" exceeds the 32-bit timestamp range.`);
+  }
+  return timestamp;
+}
+
+/** Current unix timestamp in seconds, as used by the vaccination circuit's public input. */
+export const currentUnixTimestamp = (now: Date): bigint => BigInt(Math.floor(now.getTime() / 1000));
+
+/** Membership proof of an issuer public key in the vaccine issuer Merkle tree (#457). */
+export interface VaccineIssuerMerkleProof {
+  root: bigint;
+  siblings: bigint[];
+  pathIndices: number[];
+}
+
+/** Leaf hash of an issuer BabyJubjub public key: Poseidon(Ax, Ay). */
+export async function computeVaccineIssuerLeaf(ax: string | bigint, ay: string | bigint): Promise<bigint> {
+  return poseidonHashBigInt([BigInt(ax), BigInt(ay)]);
+}
+
+/**
+ * Builds a fixed-depth Merkle tree over authorized vaccine issuer public keys
+ * (BabyJubjub `[Ax, Ay]` pairs), mirroring `buildZipCodeMerkleTree`.
+ */
+export async function buildVaccineIssuerMerkleTree(
+  publicKeys: Array<[string, string]>,
+  depth = VACCINE_ISSUER_TREE_DEPTH,
+) {
+  const leafCount = 1 << depth;
+  if (publicKeys.length > leafCount) {
+    throw new Error(
+      `Too many issuer keys (${publicKeys.length}) for tree depth ${depth} (capacity: ${leafCount}).`,
+    );
+  }
+
+  const leaves: bigint[] = [];
+  for (let i = 0; i < leafCount; i++) {
+    const key = publicKeys[i];
+    leaves.push(key ? await computeVaccineIssuerLeaf(key[0], key[1]) : 0n);
+  }
+
+  const tree: bigint[][] = [leaves];
+  for (let d = 0; d < depth; d++) {
+    const currentLevel = tree[d]!;
+    const nextLevel: bigint[] = [];
+    for (let i = 0; i < currentLevel.length; i += 2) {
+      nextLevel.push(await poseidonHashBigInt([currentLevel[i]!, currentLevel[i + 1]!]));
+    }
+    tree.push(nextLevel);
+  }
+
+  const root = tree[depth]![0]!;
+
+  async function getProof(keyOrIndex: number | [string, string]): Promise<VaccineIssuerMerkleProof> {
+    let index = -1;
+    if (typeof keyOrIndex === 'number') {
+      index = keyOrIndex >= 0 && keyOrIndex < publicKeys.length ? keyOrIndex : -1;
+    } else {
+      const targetLeaf = await computeVaccineIssuerLeaf(keyOrIndex[0], keyOrIndex[1]);
+      index = leaves.findIndex((l) => l === targetLeaf);
+    }
+    if (index === -1) {
+      throw new Error('Issuer public key is not in the vaccine issuer Merkle tree.');
+    }
+
+    const siblings: bigint[] = [];
+    const pathIndices: number[] = [];
+    let currentIndex = index;
+    for (let d = 0; d < depth; d++) {
+      const isRight = currentIndex % 2 === 1;
+      siblings.push(tree[d]![isRight ? currentIndex - 1 : currentIndex + 1]!);
+      pathIndices.push(isRight ? 1 : 0);
+      currentIndex = Math.floor(currentIndex / 2);
+    }
+    return { root, siblings, pathIndices };
+  }
+
+  return { root, tree, getProof };
+}
+
 /** Latest birth date (YYYYMMDD) that is at least {@link MIN_CONSULTATION_AGE} years before `now` (UTC). */
 export const ageCutoff = (now: Date) =>
   utcDateInt(now) - MIN_CONSULTATION_AGE * 10_000;
@@ -383,6 +489,29 @@ export function parseCredential(json: string): EligibilityCredential {
     const allField = (values: unknown[] | null) =>
       !!values && values.every((v) => typeof v === 'string' && isCanonicalField(v));
 
+    const rawProof =
+      typeof c.issuerMerkleProof === 'object' && c.issuerMerkleProof !== null
+        ? (c.issuerMerkleProof as Record<string, unknown>)
+        : null;
+    const proofSiblings = rawProof && Array.isArray(rawProof.siblings) ? rawProof.siblings : null;
+    const proofIndices = rawProof && Array.isArray(rawProof.pathIndices) ? rawProof.pathIndices : null;
+    const issuerMerkleProof: VaccineIssuerMerkleProofSerialized | undefined =
+      rawProof &&
+      typeof rawProof.root === 'string' &&
+      isCanonicalField(rawProof.root) &&
+      proofSiblings &&
+      proofSiblings.length === VACCINE_ISSUER_TREE_DEPTH &&
+      proofIndices &&
+      proofIndices.length === VACCINE_ISSUER_TREE_DEPTH &&
+      proofSiblings.every((v) => typeof v === 'string' && isCanonicalField(v)) &&
+      proofIndices.every((v) => v === 0 || v === 1)
+        ? {
+            root: rawProof.root,
+            siblings: proofSiblings.map(String),
+            pathIndices: proofIndices.map(Number),
+          }
+        : undefined;
+
     if (
       patientSecret &&
       validUntil &&
@@ -406,6 +535,7 @@ export function parseCredential(json: string): EligibilityCredential {
           S: sigS,
         },
         ...(typeof c.commitment === 'string' ? { commitment: c.commitment } : {}),
+        ...(issuerMerkleProof ? { issuerMerkleProof } : {}),
       };
     }
   }
@@ -713,6 +843,8 @@ export async function signVaccinationCredential(
     patientSecret: PoseidonInput;
     vaccineCode: string | number;
     validUntil: string; // YYYY-MM-DD
+    /** Optional membership proof of this clinic in the public issuer Merkle tree (#457). */
+    issuerMerkleProof?: VaccineIssuerMerkleProof;
   },
 ): Promise<VaccinationCredential> {
   const { buildEddsa, buildPoseidon } = await import('circomlibjs');
@@ -730,15 +862,13 @@ export async function signVaccinationCredential(
 
   const patientSecretElem = toFieldElement(params.patientSecret);
   const vaccineCodeElem = toFieldElement(params.vaccineCode);
-  const validUntilInt = BigInt(parseDate(params.validUntil));
+  const expirationTimestamp = vaccinationExpirationTimestamp(params.validUntil);
 
-  // In-circuit message M = Poseidon(patientSecret, vaccineCode, validUntil)
-  const msgHash = poseidon([patientSecretElem, vaccineCodeElem, validUntilInt]);
+  // In-circuit message M = Poseidon(patientSecret, vaccineCode, expirationTimestamp)
+  const msgHash = poseidon([patientSecretElem, vaccineCodeElem, expirationTimestamp]);
   const sig = eddsa.signPoseidon(privKey, msgHash);
 
-  const commitment = poseidon.F.toString(
-    poseidon([patientSecretElem, vaccineCodeElem, validUntilInt]),
-  );
+  const commitment = poseidon.F.toString(msgHash);
 
   return {
     type: 'vaccination',
@@ -750,6 +880,15 @@ export async function signVaccinationCredential(
       R8: [eddsa.F.toString(sig.R8[0]), eddsa.F.toString(sig.R8[1])],
       S: sig.S.toString(),
     },
+    ...(params.issuerMerkleProof
+      ? {
+          issuerMerkleProof: {
+            root: params.issuerMerkleProof.root.toString(),
+            siblings: params.issuerMerkleProof.siblings.map((s) => s.toString()),
+            pathIndices: [...params.issuerMerkleProof.pathIndices],
+          },
+        }
+      : {}),
     commitment,
   };
 }
@@ -760,6 +899,8 @@ export interface ProofGenerationOptions extends ArtifactLoaderOptions {
   appointmentId?: string | bigint;
   externalNullifier?: string | bigint;
   provingSystem?: ProvingSystem;
+  /** Issuer Merkle membership proof for vaccination credentials (#457); falls back to the credential's embedded proof. */
+  issuerMerkleProof?: VaccineIssuerMerkleProof;
 }
 
 /**
@@ -809,18 +950,34 @@ export async function generateEligibilityProof(
     const extNullElem = toFieldElement(externalNullifierInput);
     nullifierValue = await deriveNullifier(patientSecretElem, extNullElem);
 
+    const merkleProof =
+      options.issuerMerkleProof ??
+      (credential.issuerMerkleProof
+        ? {
+            root: BigInt(credential.issuerMerkleProof.root),
+            siblings: credential.issuerMerkleProof.siblings.map((s) => BigInt(s)),
+            pathIndices: credential.issuerMerkleProof.pathIndices,
+          }
+        : undefined);
+    if (!merkleProof) {
+      throw new Error(
+        'Vaccination proof requires an issuer Merkle proof: pass issuerMerkleProof to generateEligibilityProof or embed one in the credential (see buildVaccineIssuerMerkleTree).',
+      );
+    }
+
     input = {
       patientSecret: patientSecretElem.toString(),
       vaccineCode: toFieldElement(credential.vaccineCode).toString(),
-      validUntil: parseDate(credential.validUntil),
+      expirationTimestamp: vaccinationExpirationTimestamp(credential.validUntil).toString(),
       clinicAx: credential.clinicPublicKey[0],
       clinicAy: credential.clinicPublicKey[1],
       sigR8x: credential.signature.R8[0],
       sigR8y: credential.signature.R8[1],
       sigS: credential.signature.S,
-      currentDate: utcDateInt(now),
-      expectedClinicAx: credential.clinicPublicKey[0],
-      expectedClinicAy: credential.clinicPublicKey[1],
+      issuerPathElements: merkleProof.siblings.map((s) => s.toString()),
+      issuerPathIndices: merkleProof.pathIndices,
+      currentTimestamp: currentUnixTimestamp(now).toString(),
+      issuerMerkleRoot: merkleProof.root.toString(),
       externalNullifier: extNullElem.toString(),
     };
   } else {
@@ -870,9 +1027,10 @@ export async function generateEligibilityProof(
       publicSignals = res.publicSignals;
     }
 
-    // For vaccination circuit, publicSignals[4] is the in-circuit nullifier output
-    if (kind === 'vaccination' && publicSignals.length >= 5) {
-      nullifierValue = publicSignals[4];
+    // For vaccination circuit, publicSignals[0] is the in-circuit nullifier output
+    // (outputs precede public inputs: [nullifier, currentTimestamp, issuerMerkleRoot, externalNullifier]).
+    if (kind === 'vaccination' && publicSignals.length >= 4) {
+      nullifierValue = publicSignals[0];
     }
 
     return {
@@ -942,16 +1100,17 @@ export async function verifyEligibilityProof(
       : artifactUrl(token.kind, 'vkey.json');
 
   if (token.kind === 'vaccination') {
-    if (token.publicSignals.length < 5) return false;
-    const [currentDateStr, clinicAx, clinicAy, , circuitNullifier] = token.publicSignals;
-    const currentDate = Number(currentDateStr);
+    // Public signals: [nullifier, currentTimestamp, issuerMerkleRoot, externalNullifier].
+    if (token.publicSignals.length !== 4) return false;
+    const [circuitNullifier, currentTimestampStr, issuerMerkleRoot] = token.publicSignals;
+    const currentTimestamp = BigInt(currentTimestampStr!);
 
-    if (currentDate < utcDateInt(now)) {
+    if (currentTimestamp < currentUnixTimestamp(now)) {
       return false;
     }
 
-    // Verify expected clinic commitment/Ax match
-    if (clinicAx !== expectedCommitment && `${clinicAx}:${clinicAy}` !== expectedCommitment) {
+    // For vaccination proofs `expectedCommitment` is the public issuer Merkle root (#457).
+    if (issuerMerkleRoot !== expectedCommitment) {
       return false;
     }
 

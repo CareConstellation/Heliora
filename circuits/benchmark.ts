@@ -119,7 +119,7 @@ export function parseArgs(argv: string[]): Options {
 
 /* ── Sample inputs (must satisfy every constraint) ───────────────── */
 
-type Input = Record<string, string | number | bigint>;
+type Input = Record<string, string | number | bigint | Array<string | number | bigint>>;
 type Hash = (inputs: bigint[]) => bigint;
 
 let hashers: { poseidon: Hash; eddsa: Awaited<ReturnType<typeof buildEddsa>> } | null = null;
@@ -195,22 +195,42 @@ export const SAMPLE_INPUTS: Record<string, () => Promise<Input>> = {
     };
   },
   async vaccine_verification() {
+    const { poseidon } = await primitives();
     const patientSecret = 1234567n;
     const vaccineCode = 1n;
-    const validUntil = 20290101n;
-    const s = await sign([patientSecret, vaccineCode, validUntil]);
+    const expirationTimestamp = 1893456000n; // 2030-01-01T00:00:00Z
+    const s = await sign([patientSecret, vaccineCode, expirationTimestamp]);
+
+    // Issuer Merkle tree (depth 4, signer is leaf 0; remaining leaves are zero padding).
+    const depth = 4;
+    let level: bigint[] = [poseidon([BigInt(s.Ax), BigInt(s.Ay)])];
+    while (level.length < 1 << depth) level.push(0n);
+    const issuerPathElements: bigint[] = [];
+    const issuerPathIndices: number[] = [];
+    let index = 0;
+    for (let d = 0; d < depth; d++) {
+      const isRight = index % 2 === 1;
+      issuerPathElements.push(level[isRight ? index - 1 : index + 1]!);
+      issuerPathIndices.push(isRight ? 1 : 0);
+      const next: bigint[] = [];
+      for (let i = 0; i < level.length; i += 2) next.push(poseidon([level[i]!, level[i + 1]!]));
+      level = next;
+      index = Math.floor(index / 2);
+    }
+
     return {
       patientSecret,
       vaccineCode,
-      validUntil,
+      expirationTimestamp,
       clinicAx: s.Ax,
       clinicAy: s.Ay,
       sigR8x: s.R8x,
       sigR8y: s.R8y,
       sigS: s.S,
-      currentDate: 20261124,
-      expectedClinicAx: s.Ax,
-      expectedClinicAy: s.Ay,
+      issuerPathElements,
+      issuerPathIndices,
+      currentTimestamp: 1795478400, // 2026-11-24T00:00:00Z
+      issuerMerkleRoot: level[0]!,
       externalNullifier: 42,
     };
   },
