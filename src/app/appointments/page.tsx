@@ -35,6 +35,8 @@ import {
 import FederationHint, { useFederatedResolution } from '@/components/contacts/FederationHint';
 import PathPaymentSelector from '@/components/appointments/PathPaymentSelector';
 import { withVideoRoom } from '@/lib/video';
+import { describedBy, errorIdFor, fieldA11yProps } from '@/lib/formA11y';
+import { useFocusFirstInvalid } from '@/hooks/useFocusFirstInvalid';
 import type {
   Doctor,
   TimeSlot,
@@ -70,6 +72,8 @@ function BookingFlow() {
   // Validation state
   const [slotError, setSlotError] = useState('');
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  const { ref: bookingFormRef, requestFocus: focusFirstInvalid } =
+    useFocusFirstInvalid<HTMLDivElement>();
 
   const queryClient = useQueryClient();
   const subsidyKey = ['subsidy-tier', publicKey];
@@ -94,6 +98,23 @@ function BookingFlow() {
     !!providerInput.trim() &&
     !providerResolution.error &&
     (form.paymentMethod !== 'anchor' || isQuoteActive(quote));
+
+  // Per-field errors, shown once a submit has been attempted (#421).
+  const providerError = !providerInput.trim()
+    ? "Enter the provider's Stellar address (G…) or federation address (name*domain)."
+    : providerResolution.error
+      ? `This federation address could not be resolved: ${providerResolution.error}`
+      : null;
+  const slotFieldError = !slot
+    ? 'An appointment slot is required.'
+    : recurringPlan && !recurringPlan.allAvailable
+      ? 'One or more recurring sessions are no longer available. Go back and pick another starting slot.'
+      : null;
+  const paymentError =
+    form.paymentMethod === 'anchor' && !isQuoteActive(quote)
+      ? 'Request a current exchange-rate quote before paying in another currency.'
+      : null;
+  const shown = (error: string | null) => (submitAttempted ? error : null);
 
   const bookMutation = useMutation({
     mutationFn: async () => {
@@ -239,7 +260,10 @@ function BookingFlow() {
 
   function handleSubmit() {
     setSubmitAttempted(true);
-    if (!isFormValid) return;
+    if (!isFormValid) {
+      focusFirstInvalid();
+      return;
+    }
     bookMutation.mutate();
   }
 
@@ -333,7 +357,7 @@ function BookingFlow() {
             ← Back to Intake
           </button>
 
-          <div className="space-y-4">
+          <div ref={bookingFormRef} className="space-y-4">
             {/* Doctor field — read-only, shown as confirmation */}
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -349,29 +373,50 @@ function BookingFlow() {
 
             <div>
               <label htmlFor="provider-address" className="block text-xs font-medium text-slate-600 mb-1">
-                Provider Stellar address
+                Provider Stellar address <span aria-hidden="true" className="text-red-500">*</span>
               </label>
               <input
-                id="provider-address"
+                {...fieldA11yProps('provider-address', shown(providerError))}
+                aria-required="true"
                 value={providerInput}
                 onChange={(e) => setProviderInput(e.target.value)}
                 placeholder="G… or name*domain"
                 spellCheck={false}
-                className="w-full rounded-md border border-border bg-surface-inset px-3 py-2 font-mono text-xs text-text-1 focus:outline-none focus:ring-2 focus:ring-border-focus"
+                className={`w-full rounded-md border bg-surface-inset px-3 py-2 font-mono text-xs text-text-1 focus:outline-none focus:ring-2 focus:ring-border-focus ${
+                  shown(providerError) ? 'border-red-500' : 'border-border'
+                }`}
               />
-              <FederationHint value={providerInput} />
+              {shown(providerError) ? (
+                <p id={errorIdFor('provider-address')} className="mt-1 text-xs text-red-600">
+                  {shown(providerError)}
+                </p>
+              ) : (
+                <FederationHint value={providerInput} />
+              )}
             </div>
 
             {/* Slot field — read-only, shown as confirmation */}
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                Appointment Slot <span className="text-red-500">*</span>
-              </label>
-              <div className="rounded-md border border-border bg-surface-inset px-3 py-2 text-sm text-text-1">
+              <p id="appointment-slot-label" className="block text-xs font-medium text-slate-600 mb-1">
+                Appointment Slot <span aria-hidden="true" className="text-red-500">*</span>
+              </p>
+              <div
+                id="appointment-slot"
+                role="group"
+                aria-labelledby="appointment-slot-label"
+                // A read-only summary, not a control, so it is described rather than
+                // marked invalid; the slot itself is fixed on the previous step.
+                aria-describedby={describedBy(shown(slotFieldError) && errorIdFor('appointment-slot'))}
+                className={`rounded-md border bg-surface-inset px-3 py-2 text-sm text-text-1 ${
+                  shown(slotFieldError) ? 'border-red-500' : 'border-border'
+                }`}
+              >
                 {new Date(slot.datetime).toLocaleString()}
               </div>
-              {submitAttempted && !slot && (
-                <p role="alert" className="mt-1 text-xs text-red-600">An appointment slot is required.</p>
+              {shown(slotFieldError) && (
+                <p id={errorIdFor('appointment-slot')} className="mt-1 text-xs text-red-600">
+                  {shown(slotFieldError)}
+                </p>
               )}
             </div>
 
@@ -401,10 +446,10 @@ function BookingFlow() {
 
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
+              <p id="appointment-type-label" className="block text-xs font-medium text-slate-600 mb-1">
                 Appointment Type
-              </label>
-              <div className="flex gap-3">
+              </p>
+              <div role="radiogroup" aria-labelledby="appointment-type-label" className="flex gap-3">
                 {(['in-person', 'telemedicine'] as const).map((t) => (
                   <label key={t} className="flex items-center gap-1.5 text-sm cursor-pointer">
                     <input
@@ -421,10 +466,11 @@ function BookingFlow() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
+              <label htmlFor="appointment-notes" className="block text-xs font-medium text-slate-600 mb-1">
                 Notes (optional)
               </label>
               <textarea
+                id="appointment-notes"
                 rows={2}
                 value={form.notes}
                 onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
@@ -436,10 +482,18 @@ function BookingFlow() {
             <EligibilityProofs proofs={eligibilityProofs} onChange={setEligibilityProofs} />
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
+              <p id="payment-method-label" className="block text-xs font-medium text-slate-600 mb-1">
                 Payment Method
-              </label>
-              <div className="flex gap-3">
+              </p>
+              <div
+                id="payment-method"
+                role="radiogroup"
+                aria-labelledby="payment-method-label"
+                aria-invalid={!!shown(paymentError)}
+                aria-describedby={describedBy(shown(paymentError) && errorIdFor('payment-method'))}
+                tabIndex={shown(paymentError) ? -1 : undefined}
+                className="flex gap-3"
+              >
                 {(['stellar', 'anchor', 'traditional'] as const).map((m) => (
                   <label key={m} className="flex items-center gap-1.5 text-sm cursor-pointer">
                     <input
@@ -465,6 +519,12 @@ function BookingFlow() {
                 selectedQuote={pathPaymentQuote}
                 onQuoteSelect={setPathPaymentQuote}
               />
+            )}
+
+            {shown(paymentError) && (
+              <p id={errorIdFor('payment-method')} className="-mt-2 text-xs text-red-600">
+                {shown(paymentError)}
+              </p>
             )}
 
             {form.paymentMethod === 'anchor' && (

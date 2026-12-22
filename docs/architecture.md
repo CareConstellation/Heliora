@@ -271,6 +271,9 @@ Several features prove intent with a [SEP-53](https://github.com/stellar/stellar
 
 ## Role-Based Routing
 
+> For the full per-role feature matrix, every route's guard, the doctor verification workflow and
+> admin governance rules, see the **[Role-Based Access Control & Dashboard Guide](./role-based-dashboards.md)**.
+
 ### UserRole type
 
 ```ts

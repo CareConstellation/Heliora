@@ -1,5 +1,7 @@
 export type AppEventMap = {
   'appointment:booked': { appointmentId: string; doctorName: string; datetime: string };
+  /** Any clinical outbox item was added, changed status, resolved or removed. */
+  'clinical-outbox:changed': Record<string, never>;
 };
 
 export interface AppointmentReminderScheduleItem {

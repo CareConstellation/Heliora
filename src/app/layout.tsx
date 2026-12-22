@@ -3,6 +3,7 @@ import type { Metadata, Viewport } from 'next';
 import { headers } from 'next/headers';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { Providers } from '@/context/Providers';
+import OfflineIndicator from '@/components/layout/OfflineIndicator';
 import { FRAME_BUSTING_SCRIPT } from '@/lib/frameBusting';
 
 export const metadata: Metadata = {
@@ -50,7 +51,13 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           enableSystem
           disableTransitionOnChange
         >
-          <Providers><main id="main-content" tabIndex={-1}>{children}</main></Providers>
+          <Providers>
+            {/* App-wide connectivity + pending sync banner (#355); replaces OfflineBanner. */}
+            <OfflineIndicator />
+            <main id="main-content" tabIndex={-1}>
+              {children}
+            </main>
+          </Providers>
         </ThemeProvider>
       </body>
     </html>

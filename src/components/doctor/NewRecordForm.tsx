@@ -41,9 +41,29 @@ import {
   listClinicalOutbox,
   removeClinicalOutboxItem,
   replayClinicalOutbox,
+  resolveClinicalOutboxConflict,
   type ClinicalOutboxItem,
 } from '@/lib/clinicalOutbox';
 import SyncSettingsModal from '@/components/doctor/SyncSettingsModal';
+import ThreeWayMergeModal from '@/components/records/ThreeWayMergeModal';
+import { toRecordSections } from '@/lib/threeWayMerge';
+import { errorIdFor, fieldA11yProps } from '@/lib/formA11y';
+import { useFocusFirstInvalid } from '@/hooks/useFocusFirstInvalid';
+
+type ValidatedField =
+  | 'diagnosis'
+  | 'patientAge'
+  | 'pharmacyAddress'
+  | 'overrideRationale'
+  | 'acknowledgeRisk';
+
+const FIELD_IDS: Record<ValidatedField, string> = {
+  diagnosis: 'record-diagnosis',
+  patientAge: 'record-patient-age',
+  pharmacyAddress: 'record-pharmacy-address',
+  overrideRationale: 'override-reason-input',
+  acknowledgeRisk: 'record-acknowledge-risk',
+};
 
 interface Props {
   patientAddress: string;
@@ -88,6 +108,10 @@ export default function NewRecordForm({
   const [outboxOpen, setOutboxOpen] = useState(false);
   const [syncSettingsOpen, setSyncSettingsOpen] = useState(false);
   const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
+  const [mergeItem, setMergeItem] = useState<ClinicalOutboxItem | null>(null);
+  // Errors are only shown once a submit has been attempted (#421).
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const { ref: formRef, requestFocus: focusFirstInvalid } = useFocusFirstInvalid<HTMLFormElement>();
 
   const refreshOutbox = useCallback(async () => {
     if (!publicKey) return;
@@ -288,6 +312,48 @@ export default function NewRecordForm({
 
   const canSubmit = !requiresOverride || (overrideValidation.valid && form.acknowledgeRisk);
 
+  const showClaimToken = form.prescription.trim().length > 0;
+  const fieldErrors = useMemo(() => {
+    const errors: Partial<Record<ValidatedField, string>> = {};
+    if (!form.diagnosis.trim()) {
+      errors.diagnosis = 'Enter a diagnosis or choose a diagnosis code.';
+    }
+    if (patientAge === undefined && patientAgeInput.trim() !== '') {
+      const age = Number(patientAgeInput);
+      if (!Number.isFinite(age) || age < 0 || age > 130) {
+        errors.patientAge = 'Enter an age between 0 and 130 years.';
+      }
+    }
+    const pharmacy = pharmacyAddress.trim();
+    if (showClaimToken && pharmacy && !StrKey.isValidEd25519PublicKey(pharmacy)) {
+      errors.pharmacyAddress =
+        'Enter a valid Stellar public key (G…), or leave it blank to skip the claim token.';
+    }
+    if (requiresOverride) {
+      if (!overrideValidation.valid) {
+        errors.overrideRationale =
+          overrideValidation.error ??
+          `Minimum ${MIN_OVERRIDE_REASON_LENGTH} characters required to document clinical override.`;
+      }
+      if (!form.acknowledgeRisk) {
+        errors.acknowledgeRisk = 'Confirm that you acknowledge the contraindication risk.';
+      }
+    }
+    return errors;
+  }, [
+    form.diagnosis,
+    form.acknowledgeRisk,
+    patientAge,
+    patientAgeInput,
+    pharmacyAddress,
+    showClaimToken,
+    requiresOverride,
+    overrideValidation,
+  ]);
+  const visibleError = (field: ValidatedField): string | undefined =>
+    submitAttempted ? fieldErrors[field] : undefined;
+  const overrideInvalid = (overrideTouched || submitAttempted) && !overrideValidation.valid;
+
   const CLINICAL_MACROS: Record<string, { prescription?: string; notes?: string }> = {
     htn: {
       prescription: 'Amlodipine 5mg — Once daily (PO) (Take in morning with water)',
@@ -340,6 +406,8 @@ export default function NewRecordForm({
         const latestValidation = validateOverrideReason(form.overrideRationale);
         if (latestRequiresOverride && (!latestValidation.valid || !form.acknowledgeRisk)) {
           setOverrideTouched(true);
+          setSubmitAttempted(true);
+          focusFirstInvalid();
           throw new Error('Physician override rationale and risk acknowledgment are required.');
         }
       } else if (requiresOverride && !canSubmit) {
@@ -463,6 +531,8 @@ export default function NewRecordForm({
       setDx(null);
       setCheckResult(null);
       setOverrideTouched(false);
+      // The cleared form is a fresh form: don't flag its now-empty fields.
+      setSubmitAttempted(false);
       dictation.stop();
       if (!result.queuedOffline) onSuccess();
     },
@@ -477,10 +547,16 @@ export default function NewRecordForm({
 
   return (
     <form
+      ref={formRef}
+      // Validation is ours so the errors are announced consistently (#421).
+      noValidate
+      aria-label="New clinical record"
       onSubmit={(e) => {
         e.preventDefault();
-        if (requiresOverride && !canSubmit) {
-          setOverrideTouched(true);
+        setSubmitAttempted(true);
+        if (requiresOverride && !canSubmit) setOverrideTouched(true);
+        if (Object.keys(fieldErrors).length > 0) {
+          focusFirstInvalid();
           return;
         }
         mutation.mutate();
@@ -488,7 +564,9 @@ export default function NewRecordForm({
       className="space-y-4"
     >
       <div>
-        <label className="block text-xs font-medium text-text-2 mb-1">Diagnosis *</label>
+        <label htmlFor={FIELD_IDS.diagnosis} className="block text-xs font-medium text-text-2 mb-1">
+          Diagnosis <span aria-hidden="true">*</span>
+        </label>
         <DiagnosisCodeInput
           value={dx}
           onChange={(next) => {
@@ -498,14 +576,23 @@ export default function NewRecordForm({
         />
         <input
           required
+          aria-required="true"
+          {...fieldA11yProps(FIELD_IDS.diagnosis, visibleError('diagnosis'))}
           value={form.diagnosis}
           onChange={(e) => {
             setDx(null); // free-text edits no longer match the picked code
             setForm((f) => ({ ...f, diagnosis: e.target.value }));
           }}
           placeholder="e.g. Acute Bacterial Sinusitis, Hypertension"
-          className="mt-2 w-full rounded-md border border-border px-3 py-2 text-sm bg-surface-inset text-text-1 focus:outline-none focus:ring-2 focus:ring-border-focus"
+          className={`mt-2 w-full rounded-md border px-3 py-2 text-sm bg-surface-inset text-text-1 focus:outline-none focus:ring-2 focus:ring-border-focus ${
+            visibleError('diagnosis') ? 'border-red-500' : 'border-border'
+          }`}
         />
+        {visibleError('diagnosis') && (
+          <p id={errorIdFor(FIELD_IDS.diagnosis)} className="mt-1 text-xs text-red-600">
+            {visibleError('diagnosis')}
+          </p>
+        )}
       </div>
 
       <div className="flex justify-end gap-4">
@@ -569,7 +656,23 @@ export default function NewRecordForm({
                         {new Date(item.createdAt).toLocaleString()}
                       </p>
                     </div>
-                    <span className="text-xs capitalize">{item.status}</span>
+                    <span
+                      className={`text-xs capitalize ${item.status === 'conflict' ? 'font-semibold text-amber-600' : ''}`}
+                    >
+                      {item.status}
+                    </span>
+                    {item.status === 'conflict' && item.conflict && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOutboxOpen(false);
+                          setMergeItem(item);
+                        }}
+                        className="text-xs font-semibold text-amber-700 underline"
+                      >
+                        Resolve conflict
+                      </button>
+                    )}
                     {item.status === 'synced' && (
                       <button
                         type="button"
@@ -600,6 +703,22 @@ export default function NewRecordForm({
             </div>
           </section>
         </div>
+      )}
+
+      {mergeItem?.conflict && publicKey && (
+        <ThreeWayMergeModal
+          base={mergeItem.conflict.base}
+          offline={toRecordSections(mergeItem.payload)}
+          server={toRecordSections(mergeItem.conflict.server)}
+          subtitle={`Queued ${new Date(mergeItem.createdAt).toLocaleString()} · record ${mergeItem.conflict.server.id}`}
+          onCancel={() => setMergeItem(null)}
+          onResolve={async (merged) => {
+            await resolveClinicalOutboxConflict(publicKey, mergeItem.id, merged);
+            setMergeItem(null);
+            await refreshOutbox();
+            await syncOutbox();
+          }}
+        />
       )}
 
       <div>
@@ -650,17 +769,27 @@ export default function NewRecordForm({
         )}
 
         {patientAge === undefined && (
-          <label className="mt-2 block text-xs text-text-2">
-            Patient age (years)
+          <div className="mt-2">
+            <label htmlFor={FIELD_IDS.patientAge} className="text-xs text-text-2">
+              Patient age (years)
+            </label>
             <input
               type="number"
               min="0"
               max="130"
+              {...fieldA11yProps(FIELD_IDS.patientAge, visibleError('patientAge'))}
               value={patientAgeInput}
               onChange={(event) => setPatientAgeInput(event.target.value)}
-              className="ml-2 w-20 rounded border border-border bg-surface-inset px-2 py-1 text-text-1"
+              className={`ml-2 w-20 rounded border bg-surface-inset px-2 py-1 text-xs text-text-1 ${
+                visibleError('patientAge') ? 'border-red-500' : 'border-border'
+              }`}
             />
-          </label>
+            {visibleError('patientAge') && (
+              <p id={errorIdFor(FIELD_IDS.patientAge)} className="mt-1 text-xs text-red-600">
+                {visibleError('patientAge')}
+              </p>
+            )}
+          </div>
         )}
 
         {isPediatric && extractedDosageMg !== null && (
@@ -774,7 +903,7 @@ export default function NewRecordForm({
         )}
 
         {/* Time-Bound Prescription Claim Token Configuration (#204) */}
-        {form.prescription.trim().length > 0 && (
+        {showClaimToken && (
           <div className="mt-2 p-2.5 rounded-lg border border-border bg-surface-card text-xs space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-text-1 flex items-center gap-1.5 text-2xs sm:text-xs">
@@ -793,6 +922,14 @@ export default function NewRecordForm({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <input
                 type="text"
+                {...fieldA11yProps(
+                  FIELD_IDS.pharmacyAddress,
+                  visibleError('pharmacyAddress'),
+                  pharmacyAddress.trim() && !visibleError('pharmacyAddress') &&
+                    !StrKey.isValidEd25519PublicKey(pharmacyAddress.trim())
+                    ? 'record-pharmacy-address-hint'
+                    : undefined,
+                )}
                 value={pharmacyAddress}
                 onChange={(e) => setPharmacyAddress(e.target.value)}
                 placeholder="Pharmacy Stellar address (G…)"
@@ -811,10 +948,17 @@ export default function NewRecordForm({
                 <option value={720}>Expires in 30 days</option>
               </select>
             </div>
-            {pharmacyAddress.trim() && !StrKey.isValidEd25519PublicKey(pharmacyAddress.trim()) && (
-              <p className="text-2xs text-amber-600">
-                Enter a valid Stellar public key (G…) to issue an on-chain claim token.
+            {visibleError('pharmacyAddress') ? (
+              <p id={errorIdFor(FIELD_IDS.pharmacyAddress)} className="text-2xs font-medium text-red-600">
+                {visibleError('pharmacyAddress')}
               </p>
+            ) : (
+              pharmacyAddress.trim() &&
+              !StrKey.isValidEd25519PublicKey(pharmacyAddress.trim()) && (
+                <p id="record-pharmacy-address-hint" className="text-2xs text-amber-600">
+                  Enter a valid Stellar public key (G…) to issue an on-chain claim token.
+                </p>
+              )
             )}
           </div>
         )}
@@ -892,7 +1036,7 @@ export default function NewRecordForm({
                 id="override-reason-input"
                 required
                 aria-required="true"
-                aria-invalid={overrideTouched && !overrideValidation.valid}
+                aria-invalid={overrideInvalid}
                 aria-describedby="override-reason-hint"
                 rows={2}
                 value={form.overrideRationale}
@@ -907,18 +1051,20 @@ export default function NewRecordForm({
               <p
                 id="override-reason-hint"
                 className={`text-2xs ${
-                  overrideTouched && !overrideValidation.valid
+                  overrideInvalid
                     ? 'text-red-700 font-semibold'
                     : 'text-red-800/80'
                 }`}
               >
-                {overrideTouched && overrideValidation.error
+                {overrideInvalid && overrideValidation.error
                   ? overrideValidation.error
                   : `Minimum ${MIN_OVERRIDE_REASON_LENGTH} characters required to document clinical override.`}
               </p>
               <label className="flex items-start gap-2 text-xs text-red-900 font-medium cursor-pointer">
                 <input
                   type="checkbox"
+                  {...fieldA11yProps(FIELD_IDS.acknowledgeRisk, visibleError('acknowledgeRisk'))}
+                  aria-required="true"
                   checked={form.acknowledgeRisk}
                   onChange={(e) => setForm((f) => ({ ...f, acknowledgeRisk: e.target.checked }))}
                   className="mt-0.5 rounded border-red-300 text-red-600 focus:ring-red-500"
@@ -927,6 +1073,14 @@ export default function NewRecordForm({
                   I acknowledge the contraindication / allergen conflict risks and affirm that clinical benefit outweighs potential harm.
                 </span>
               </label>
+              {visibleError('acknowledgeRisk') && (
+                <p
+                  id={errorIdFor(FIELD_IDS.acknowledgeRisk)}
+                  className="text-2xs font-semibold text-red-700"
+                >
+                  {visibleError('acknowledgeRisk')}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -1057,7 +1211,9 @@ export default function NewRecordForm({
       </div>
 
       {mutation.isError && (
-        <p className="text-xs text-red-600">Failed to submit record. Please check inputs and retry.</p>
+        <p role="alert" className="text-xs text-red-600">
+          Failed to submit record. Please check inputs and retry.
+        </p>
       )}
 
       <button

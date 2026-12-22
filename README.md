@@ -124,6 +124,10 @@ Cipher suites (AES-GCM, ML-KEM-768 hybrid KEM, Ed25519, ML-DSA, Poseidon), key m
 
 Signaling/ICE sequence, dual-consent transcription, adaptive bitrate, background blur, noise cancellation, firewall ports, and troubleshooting: 📄 [`docs/telemedicine-architecture.md`](./docs/telemedicine-architecture.md)
 
+## Role-Based Access Control & Dashboards
+
+Feature matrices and routing policies for the Patient, Doctor, Hospital and Admin portals, the doctor/hospital verification workflow, admin governance rules and known gaps: 📄 [`docs/role-based-dashboards.md`](./docs/role-based-dashboards.md)
+
 ## Offline-First Architecture
 
 Clinical outbox state machine, IndexedDB stores/migrations, and background sync fallbacks: 📄 [`docs/offline-architecture.md`](./docs/offline-architecture.md)

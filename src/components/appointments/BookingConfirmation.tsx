@@ -13,6 +13,13 @@ interface Props {
 export default function BookingConfirmation({ appointment, onDone }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // The booking form unmounts on success; move focus to the result so keyboard
+  // and screen-reader users are not dropped at the top of the page (#421).
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -37,9 +44,21 @@ export default function BookingConfirmation({ appointment, onDone }: Props) {
   }
 
   return (
-    <div className="flex flex-col items-center text-center py-12 px-4">
-      <div className="text-5xl mb-4">✅</div>
-      <h2 className="text-xl font-bold text-text-1 mb-2">Booking Confirmed!</h2>
+    <section
+      aria-labelledby="booking-confirmation-title"
+      className="flex flex-col items-center text-center py-12 px-4"
+    >
+      <div className="text-5xl mb-4" aria-hidden="true">
+        ✅
+      </div>
+      <h2
+        id="booking-confirmation-title"
+        ref={headingRef}
+        tabIndex={-1}
+        className="text-xl font-bold text-text-1 mb-2 focus:outline-none"
+      >
+        Booking Confirmed!
+      </h2>
       <p className="text-sm text-text-2 mb-1">
         Appointment with <span className="font-medium">Dr. {appointment.doctorName}</span>
       </p>
@@ -52,18 +71,20 @@ export default function BookingConfirmation({ appointment, onDone }: Props) {
 
       <div className="flex gap-3 mt-4">
         <button
+          type="button"
           onClick={downloadICS}
           className="rounded-md border border-border px-4 py-2 text-sm font-medium text-text-1 hover:bg-surface-hover"
         >
           📅 Add to Calendar
         </button>
         <button
+          type="button"
           onClick={onDone}
           className="rounded-md bg-green px-4 py-2 text-sm font-semibold text-[#030D09] hover:bg-green-600"
         >
           Done
         </button>
       </div>
-    </div>
+    </section>
   );
 }
