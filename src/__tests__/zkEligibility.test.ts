@@ -21,7 +21,8 @@ import {
   NullifierReplayError,
   loadCircuitArtifact,
   signVaccinationCredential,
-  parseDate,
+  vaccinationExpirationTimestamp,
+  buildVaccineIssuerMerkleTree,
 } from '@/lib/zkEligibility';
 import { createMemoryArtifactProvider } from '@/lib/encryptedLocalStore';
 import type { EligibilityProofToken } from '@/types';
@@ -449,7 +450,7 @@ describe('ZK Vaccination Compliance Proof (#211)', () => {
     const msg = poseidon([
       toFieldElement('secret-test'),
       1n,
-      BigInt(parseDate('2027-06-30')),
+      vaccinationExpirationTimestamp('2027-06-30'),
     ]);
 
     const sigObj = {
@@ -471,10 +472,44 @@ describe('ZK Vaccination Compliance Proof (#211)', () => {
     const tamperedMsg = poseidon([
       toFieldElement('secret-tampered'),
       1n,
-      BigInt(parseDate('2027-06-30')),
+      vaccinationExpirationTimestamp('2027-06-30'),
     ]);
     expect(eddsa.verifyPoseidon(tamperedMsg, sigObj, pubKey)).toBe(false);
   }, 20000);
+
+  it('builds an issuer Merkle tree whose proof verifies against the public root (#457)', async () => {
+    const credential = await signVaccinationCredential(clinicPrivKey, {
+      patientSecret: 'secret-test',
+      vaccineCode: 1,
+      validUntil: '2027-06-30',
+    });
+    const otherKey: [string, string] = ['1', '2'];
+    const tree = await buildVaccineIssuerMerkleTree([credential.clinicPublicKey, otherKey]);
+    const proof = await tree.getProof(credential.clinicPublicKey);
+
+    let current = await poseidonHashBigInt([
+      BigInt(credential.clinicPublicKey[0]),
+      BigInt(credential.clinicPublicKey[1]),
+    ]);
+    for (let i = 0; i < proof.siblings.length; i++) {
+      current =
+        proof.pathIndices[i] === 1
+          ? await poseidonHashBigInt([proof.siblings[i]!, current])
+          : await poseidonHashBigInt([current, proof.siblings[i]!]);
+    }
+    expect(current).toBe(proof.root);
+    expect(proof.root).toBe(tree.root);
+    expect(proof.siblings).toHaveLength(4);
+
+    await expect(tree.getProof(['3', '4'])).rejects.toThrow(/not in the vaccine issuer Merkle tree/);
+  });
+
+  it('maps validUntil to the strict expiration timestamp boundary', () => {
+    // First instant after the validUntil UTC date, so current < expiration holds
+    // throughout validUntil and fails from the next day on.
+    expect(vaccinationExpirationTimestamp('2028-12-31')).toBe(BigInt(Date.UTC(2028, 11, 31) / 1000 + 86_400));
+    expect(() => vaccinationExpirationTimestamp('31/12/2028')).toThrow(/Invalid date/);
+  });
 
   it('generates unique nullifiers to prevent vaccination credential sharing', async () => {
     const patientA = 'patient-A-secret';
