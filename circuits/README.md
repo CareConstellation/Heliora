@@ -7,7 +7,7 @@ Circom circuits for Heliora's zero-knowledge eligibility proofs.
 | `age_eligibility.circom` | born on or before a public cutoff date |
 | `insurance_coverage.circom` | insurance policy not expired on a public date |
 | `insurance_deductible.circom` | covered-care spend meets the policy deductible |
-| `vaccine_verification.circom` | clinic-signed, unexpired vaccination, with a nullifier |
+| `vaccine_verification.circom` | clinic-signed vaccination from an issuer under the public issuer Merkle root, unexpired (`currentTimestamp < expirationTimestamp`), with a nullifier |
 | `prescription_dosage.circom` | prescribed dose within a weight-based safe limit |
 | `clinician_credential.circom` | board-signed, unexpired subspecialty certification; state license ID stays private |
 | `financial_hardship.circom` | household income at or below 100/150/200% of the poverty guideline; emits the subsidised tier |

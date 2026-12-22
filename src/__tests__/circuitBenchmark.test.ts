@@ -101,7 +101,7 @@ describe('sample inputs', () => {
 
   it.each(circuits)('%s sample matches the circuit signal inputs exactly', async (circuit) => {
     const code = fs.readFileSync(path.join(CIRCUITS_DIR, `${circuit}.circom`), 'utf8');
-    const declared = [...code.matchAll(/signal input (\w+);/g)].map((m) => m[1]).sort();
+    const declared = [...code.matchAll(/signal input (\w+)(?:\[[^\]]*\])?;/g)].map((m) => m[1]).sort();
     const input = await SAMPLE_INPUTS[circuit]!();
     expect(Object.keys(input).sort()).toEqual(declared);
   });
