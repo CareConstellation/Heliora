@@ -178,6 +178,12 @@ export interface NewRecordPayload {
   notes?: string;
   diagnosisCode?: DiagnosisCode;
   overrideRationale?: string;
+  /**
+   * Optimistic-concurrency token of the server version this payload was merged
+   * against. Sent after an offline conflict is resolved, so the backend accepts
+   * the write as a deliberate update of that version instead of answering 409.
+   */
+  baseVersion?: string;
 }
 
 export interface MedicationConflict {

@@ -217,7 +217,13 @@ describe('clinicalOutbox background sync & replay (#342)', () => {
       onItemSynced: (item) => syncedItems.push(item),
     });
 
-    expect(result).toEqual({ syncedCount: 2, failedCount: 0, remainingCount: 0 });
+    expect(result).toEqual({
+      syncedCount: 2,
+      failedCount: 0,
+      remainingCount: 0,
+      conflictCount: 0,
+      autoResolvedCount: 0,
+    });
     expect(submittedOrder).toEqual(['First visit', 'Follow-up']);
     expect(sleepCalls).toEqual([100, 200]);
     expect(syncedItems).toHaveLength(2);
@@ -232,7 +238,13 @@ describe('clinicalOutbox background sync & replay (#342)', () => {
     const offlineResult = await replayClinicalOutbox('GDOCTOR1', jest.fn(), {
       isOnline: () => false,
     });
-    expect(offlineResult).toEqual({ syncedCount: 0, failedCount: 0, remainingCount: 2 });
+    expect(offlineResult).toEqual({
+      syncedCount: 0,
+      failedCount: 0,
+      remainingCount: 2,
+      conflictCount: 0,
+      autoResolvedCount: 0,
+    });
 
     const submit = jest.fn().mockRejectedValue(new Error('Persistent failure'));
     const failResult = await replayClinicalOutbox('GDOCTOR1', submit, {
@@ -242,7 +254,13 @@ describe('clinicalOutbox background sync & replay (#342)', () => {
       sleep: async () => undefined,
     });
 
-    expect(failResult).toEqual({ syncedCount: 0, failedCount: 1, remainingCount: 2 });
+    expect(failResult).toEqual({
+      syncedCount: 0,
+      failedCount: 1,
+      remainingCount: 2,
+      conflictCount: 0,
+      autoResolvedCount: 0,
+    });
     expect(submit).toHaveBeenCalledTimes(2);
     const items = await listClinicalOutbox('GDOCTOR1');
     expect(items.every((item) => item.status === 'pending')).toBe(true);

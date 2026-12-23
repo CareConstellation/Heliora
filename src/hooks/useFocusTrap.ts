@@ -3,6 +3,14 @@
 import { useEffect, useRef } from 'react';
 
 /**
+ * Open traps, innermost last. Every trap listens on `window`, so without this a
+ * nested dialog (e.g. a merge modal over a record drawer) would let Escape close
+ * both layers at once and the outer trap would steal Tab focus. Only the top
+ * trap handles keys.
+ */
+const trapStack: symbol[] = [];
+
+/**
  * Accessible WCAG 2.1 AA focus trap and Escape key dismissal hook (#167).
  */
 export function useFocusTrap<T extends HTMLElement = HTMLElement>(
@@ -18,6 +26,8 @@ export function useFocusTrap<T extends HTMLElement = HTMLElement>(
     previousActiveElement.current = document.activeElement as HTMLElement | null;
     const element = containerRef.current;
     if (!element) return;
+    const token = Symbol('focus-trap');
+    trapStack.push(token);
 
     const focusableSelectors = [
       'button:not([disabled])',
@@ -36,6 +46,7 @@ export function useFocusTrap<T extends HTMLElement = HTMLElement>(
     }
 
     function handleKeyDown(e: KeyboardEvent) {
+      if (trapStack[trapStack.length - 1] !== token) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         onClose?.();
@@ -66,6 +77,8 @@ export function useFocusTrap<T extends HTMLElement = HTMLElement>(
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      const index = trapStack.lastIndexOf(token);
+      if (index !== -1) trapStack.splice(index, 1);
       previousActiveElement.current?.focus?.();
     };
   }, [isOpen, onClose]);

@@ -12,6 +12,12 @@ import { useWalletStore } from '@/store/useWalletStore';
 import { sanitizeText } from '@/lib/svgSanitizer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import {
+  useClinicalOutboxConflicts,
+  type ConflictedOutboxItem,
+} from '@/hooks/useClinicalOutboxConflicts';
+import { toRecordSections } from '@/lib/threeWayMerge';
+import ThreeWayMergeModal from './ThreeWayMergeModal';
+import {
   createMemoryKeyProvider,
   createRecordVersionStore,
   getDefaultPinnedRecordCache,
@@ -35,6 +41,7 @@ import {
   Link2,
   FileDown,
   Pin,
+  GitMerge,
 } from 'lucide-react';
 
 interface Props {
@@ -54,7 +61,6 @@ interface DiffSegment {
   type: 'added' | 'deleted' | 'unchanged';
   value: string;
 }
- const drawerRef = useFocusTrap<HTMLDivElement>(true, onClose);
 
 function computeDiff(original: string, updated: string): DiffSegment[] {
   if (!original && !updated) return [];
@@ -107,12 +113,23 @@ export default function RecordDetailDrawer({
   pinnedCache,
 }: Props) {
   const { publicKey } = useWalletStore();
+  const drawerRef = useFocusTrap<HTMLDivElement>(true, onClose);
   const store = useMemo(() => versionStore ?? getDefaultVersionStore(), [versionStore]);
   const offlinePinCache = useMemo(
     () => pinnedCache ?? getDefaultPinnedRecordCache(),
     [pinnedCache],
   );
   const owner = publicKey || record.patientAddress || 'local-patient';
+
+  // Offline edits of this record that the server rejected with 409 (#353).
+  const { conflicts: outboxConflicts, resolve: resolveOutboxConflict } =
+    useClinicalOutboxConflicts(publicKey);
+  const recordConflicts = useMemo(
+    () => outboxConflicts.filter((item) => item.conflict.server.id === record.id),
+    [outboxConflicts, record.id],
+  );
+  const [mergeTarget, setMergeTarget] = useState<ConflictedOutboxItem | null>(null);
+  const [mergeNotice, setMergeNotice] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<'record' | 'amendments'>('record');
   const [diffMode, setDiffMode] = useState<'side-by-side' | 'unified'>('side-by-side');
@@ -287,6 +304,7 @@ export default function RecordDetailDrawer({
   }
 
   return (
+    <>
     <div
       className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-sm"
       onClick={onClose} ref={drawerRef}
@@ -354,6 +372,42 @@ export default function RecordDetailDrawer({
         </div>
 
         <div className="p-6 flex-1 space-y-6">
+          {mergeNotice && (
+            <p role="status" className="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              {mergeNotice}
+            </p>
+          )}
+          {recordConflicts.length > 0 && (
+            <div
+              data-testid="record-offline-conflict-banner"
+              className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950"
+            >
+              <p className="flex items-center gap-1.5 font-semibold">
+                <GitMerge className="h-4 w-4 text-amber-600" aria-hidden="true" />
+                {recordConflicts.length === 1
+                  ? 'An offline edit of this record conflicts with a newer server version.'
+                  : `${recordConflicts.length} offline edits of this record conflict with a newer server version.`}
+              </p>
+              <p className="mt-1 text-amber-900/80">
+                Nothing has been overwritten. Compare both versions and choose what to keep.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {recordConflicts.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setMergeNotice(null);
+                      setMergeTarget(item);
+                    }}
+                    className="rounded-md bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-700"
+                  >
+                    Review edit from {new Date(item.createdAt).toLocaleString()}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {activeTab === 'record' ? (
             <div className="space-y-4">
               <div className="rounded-lg bg-green/10 border border-green/20 p-3 text-xs text-slate-700 flex items-center justify-between">
@@ -861,5 +915,24 @@ export default function RecordDetailDrawer({
         </div>
       </div>
     </div>
+    {mergeTarget && (
+      <ThreeWayMergeModal
+        base={mergeTarget.conflict.base}
+        offline={toRecordSections(mergeTarget.payload)}
+        server={toRecordSections(mergeTarget.conflict.server)}
+        subtitle={`Record ${record.id} · queued ${new Date(mergeTarget.createdAt).toLocaleString()}`}
+        onCancel={() => setMergeTarget(null)}
+        onResolve={async (merged) => {
+          const outcome = await resolveOutboxConflict(mergeTarget.id, merged);
+          setMergeTarget(null);
+          setMergeNotice(
+            outcome === 'discarded'
+              ? 'Kept the server version. The offline edit was discarded.'
+              : 'Merged record queued. It will sync with the server version as its base.',
+          );
+        }}
+      />
+    )}
+    </>
   );
 }

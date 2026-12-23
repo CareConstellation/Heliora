@@ -4,7 +4,6 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { useState, useEffect, type ReactNode } from 'react';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ToastProvider } from '@/components/ui/Toast';
-import OfflineBanner from '@/components/ui/OfflineBanner';
 import SessionLockedModal from '@/components/auth/SessionLockedModal';
 import { useAuthStore } from '@/store/authStore';
 import { setSentryUser, clearSentryUser } from '@/lib/sentry';
@@ -61,7 +60,6 @@ export function Providers({ children }: { children: ReactNode }) {
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
-          <OfflineBanner />
           <ServiceWorkerRegistration />
           <SentryUserSync />
           <SessionSyncProvider />

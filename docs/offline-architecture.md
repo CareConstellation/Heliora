@@ -18,6 +18,10 @@ stateDiagram-v2
     pending --> syncing: syncOutbox() picks pending item
     syncing --> synced: createRecord() succeeds
     syncing --> pending: createRecord() fails / offline / interrupted
+    syncing --> conflict: 409 with server version\n(manual_merge policy)
+    syncing --> [*]: 409 + server_wins policy\n(offline edit discarded, audited)
+    conflict --> pending: resolveClinicalOutboxConflict()\nmerged sections + baseVersion
+    conflict --> [*]: merge keeps the server version\n(item removed)
     synced --> [*]: item retained as synced (local record)
 ```
 
@@ -28,6 +32,7 @@ stateDiagram-v2
 | `pending` | Encrypted record is queued locally and waiting for sync. | `enqueueClinicalRecord()` stores `status: 'pending'`. |
 | `syncing` | A sync attempt is in progress for the item. | `setClinicalOutboxStatus(id, 'syncing')` before `createRecord()`. |
 | `synced` | Record was successfully submitted to the API. | `setClinicalOutboxStatus(id, 'synced')` after success. |
+| `conflict` | The API answered **409** because the record changed on the server while this edit was queued. Parked until a clinician merges it; never replayed automatically. | `parkConflict()` during replay; `resolveClinicalOutboxConflict()` to leave it. |
 
 ### Transition rules (actual implementation)
 
@@ -36,6 +41,23 @@ stateDiagram-v2
 - **Sync order**: pending items are processed in local outbox order returned by `listClinicalOutbox()` (newest-first list is filtered to unsynced items during sync loop).
 - **Failure handling**: if `createRecord()` throws, the item is reset to `pending` and the loop stops (`break`) to preserve order and avoid hammering a failing network.
 - **Interruption handling**: `listClinicalOutbox()` maps stored `syncing` items back to `pending` when read, so interrupted syncs are retryable.
+- **409 conflicts** (#353): `parseRecordConflict()` recognises an `ApiError` with `status: 409` and `data.current` (the server's `MedicalRecord` plus an optional `version` / `updatedAt` concurrency token). A 409 is never retried with backoff. The clinician's saved sync policy (`getClinicalSyncPolicy`) decides what happens:
+  - `manual_merge` (default): the item becomes `conflict` and replay **continues with the next item**, so one record's conflict does not block other patients' queued notes. `onConflict` fires and a warning toast points to the outbox.
+  - `server_wins`: the offline edit is discarded and the decision is written to the resolution audit log (no note text stored).
+  - `client_wins`: the payload is re-sent once with `baseVersion` set to the server's token; a second 409 parks the item as `conflict`.
+  - A 409 **without** `data.current` has nothing to merge against and is treated as an ordinary failure.
+
+### Three-way merge
+
+The merge itself is pure and section-based (`src/lib/threeWayMerge.ts`): `diagnosis`, `prescription` and `notes` are compared across **base** (the version the offline edit started from, passed as `enqueueClinicalRecord(owner, payload, { base })`), **offline** and **server**. Sections changed on one side only merge automatically; sections changed on both sides are conflicts. Records created offline have no base, so every differing section is a conflict.
+
+`ThreeWayMergeModal` (`src/components/records/ThreeWayMergeModal.tsx`) shows **Offline Edits**, **Server Version** and **Merged Result** for every section. The clinician picks a version per section (`prescription` and `notes` can also be combined without duplicates; a diagnosis cannot). It is reachable from the conflict banner in `RecordDetailDrawer` and from **Resolve conflict** in the `NewRecordForm` outbox dialog.
+
+`resolveClinicalOutboxConflict(owner, id, merged)` then either removes the item (the merge equals the server version) or re-encrypts the merged payload with `baseVersion`, makes the server version the new base, and returns the item to `pending`.
+
+### Connectivity indicator
+
+`OfflineIndicator` (`src/components/layout/OfflineIndicator.tsx`, mounted in `src/app/layout.tsx`) listens to `online` / `offline` events. Offline, it shows a yellow banner with the connected wallet's unsynced outbox count (`countUnsyncedClinicalOutbox()`, which counts without decrypting). On reconnect it shows a green confirmation that tracks the sync (`Syncing N changes…` → `All changes synced.`) for 4 s, then fades out. The count refreshes on the `clinical-outbox:changed` app event that every outbox write emits.
 - **Background Sync fallback**: the form attempts `registration.sync.register('heliora-clinical-outbox')`; if unavailable/blocked, the `online` event path remains active.
 
 ## IndexedDB Object Stores
@@ -49,12 +71,13 @@ stateDiagram-v2
 - **Record shape** (stored, encrypted):
   - `id` (string, UUID)
   - `ownerHash` (SHA-256 hex of owner address, used for owner filtering)
-  - `status` (`pending | syncing | synced`)
+  - `status` (`pending | syncing | synced | conflict`)
   - `createdAt` / `updatedAt` (epoch ms)
   - `iv` (base64 AES-GCM IV)
   - `ciphertext` (base64 AES-GCM ciphertext of JSON payload)
+  - `context?` (`{ iv, ciphertext }`): encrypted merge metadata `{ base?, conflict? }`, holding the merge base and, while in conflict, the server version. Optional, so items queued before #353 still read unchanged (no DB version bump).
 
-**Encryption**: AES-256-GCM via a non-extractable CryptoKey from IndexedDB key store (`heliora-local-keys`). AAD binds ciphertext to `${namespace}:${owner}:${id}`.
+**Encryption**: AES-256-GCM via a non-extractable CryptoKey from IndexedDB key store (`heliora-local-keys`). AAD binds the payload ciphertext to `${namespace}:${owner}:${id}` and the context to `${namespace}:${owner}:${id}:context`, so the two cannot be swapped.
 
 ### 2. `heliora-offline-records` (offline decrypted-record snapshots)
 
