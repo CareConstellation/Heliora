@@ -1,6 +1,6 @@
 # Heliora ZK verifier (Soroban)
 
-On-chain Groth16 verifier for the `age_eligibility` circuit. It checks the
+On-chain Groth16 verifier for Heliora circuits. It checks the
 BN254 pairing equation with Stellar's native BN254 host functions, so the
 contract only ever sees the proof and the two public signals
 (`cutoffDate`, `commitment`) — never the birth date.
@@ -8,7 +8,7 @@ contract only ever sees the proof and the two public signals
 ## Contract interface
 
 ```rust
-fn __constructor(env, admin: Address, verification_key: VerificationKey);
+fn __constructor(env, governance: Address, verification_key: VerificationKey);
 
 fn verify_age_proof(
     env,
@@ -16,7 +16,13 @@ fn verify_age_proof(
     signals: Vec<U256>,       // [cutoffDate, commitment]
 ) -> Result<bool, Error>;
 
-fn update_verification_key(env, verification_key: VerificationKey) -> Result<(), Error>; // admin only
+fn verify(env, circuit_id: String, proof, signals) -> Result<bool, Error>;
+fn verify_batch(env, circuit_id: String, proofs: Vec<Groth16Proof>, public_inputs: Vec<Vec<U256>>) -> Result<bool, Error>;
+fn propose_verification_key_update(env, circuit_id: String, verification_key) -> Result<u64, Error>;
+fn queue_verification_key_update(env, proposal_id: u64) -> Result<(), Error>;
+fn cancel_verification_key_update(env, proposal_id: u64) -> Result<(), Error>;
+fn execute_verification_key_update(env, proposal_id: u64) -> Result<(), Error>;
+fn deprecate_circuit(env, circuit_id: String) -> Result<(), Error>;
 fn verification_key(env) -> Result<VerificationKey, Error>;
 ```
 
@@ -60,8 +66,16 @@ BN254 host functions require Protocol 25 or later on the target network.
 cargo test
 ```
 
-The tests cover malformed signal counts, identity-point rejection, constructor
-validation, admin-only key rotation, and key storage. End-to-end vectors need a
-trusted setup; generate them with `circuits/setup.sh` and a local
-`snarkjs.fullProve`, then assert `verify_age_proof` returns `Ok(true)` for the
-genuine proof and `Err(ProofRejected)` after flipping a byte in `a`.
+The tests cover malformed signal counts, registry initialization, empty and
+mismatched batches, proposal timelock lifecycle, cancellation, replayed
+execution, deprecation, and duplicate pending proposals.
+
+Batch verification is limited to 16 proofs. It derives independent BN254 scalar
+challenges with SHA-256 transcripts containing the batch domain, exact circuit
+ID, verification-key digest, batch length, proof points, and public inputs.
+The verifier combines each Groth16 pairing equation by its challenge and
+aggregates the common fixed-key terms.
+
+The timelock is configurable from 1 to 2,000,000 ledger sequences. Queued
+proposals capture their executable sequence at queue time; later timelock
+configuration changes do not alter already queued proposals.
