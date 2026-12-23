@@ -1,9 +1,16 @@
 import './globals.css';
 import type { Metadata, Viewport } from 'next';
+import { Geist } from 'next/font/google';
 import { headers } from 'next/headers';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { Providers } from '@/context/Providers';
 import { FRAME_BUSTING_SCRIPT } from '@/lib/frameBusting';
+
+const geistSans = Geist({
+  subsets: ['latin'],
+  variable: '--font-geist-sans',
+  display: 'swap',
+});
 
 export const metadata: Metadata = {
   title: 'Heliora — Decentralized Healthcare',
@@ -35,7 +42,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const nonce = headerList.get('x-nonce') || undefined;
 
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" className={geistSans.variable} suppressHydrationWarning>
       <head>
         {nonce && <meta name="csp-nonce" content={nonce} />}
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: FRAME_BUSTING_SCRIPT }} />
