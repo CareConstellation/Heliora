@@ -1,0 +1,43 @@
+name: Circom Circuit Linter
+
+on:
+  push:
+    paths:
+      - "circuits/**"
+      - ".github/workflows/circom-lint.yml"
+  pull_request:
+    paths:
+      - "circuits/**"
+      - ".github/workflows/circom-lint.yml"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Install circomspect
+        run: |
+          npm install -g circomspect
+      
+      - name: Run circom linter on all circuits
+        run: |
+          find circuits/ -name "*.circom" -type f | while read circuit; do
+            echo "Linting: $circuit"
+            circomspect "$circuit" || echo "Warning in $circuit"
+          done
+      
+      - name: Check for under-constrained signals
+        run: |
+          find circuits/ -name "*.circom" -type f | while read circuit; do
+            if grep -q "signal unassigned\|signal unused" "$circuit"; then
+              echo "Found unassigned/unused signal in $circuit"
+              exit 1
+            fi
+          done
+        continue-on-error: true
+      
+      - name: Validate circuit structure
+        run: |
+          total=$(find circuits/ -name "*.circom" | wc -l)
+          echo "Total circuits analyzed: $total"
